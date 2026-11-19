@@ -57,6 +57,17 @@ pip install -r requirements.txt \
 uvicorn server:app --reload --host 0.0.0.0 --port 8000
 ```
 
+### Start the job workers
+
+Training, video extraction and batch auto-label run on Celery workers backed by Redis. Start Redis, then the workers (from `backend/`, venv active):
+
+```bash
+docker run -d --name thinkvision-redis -p 6379:6379 -v thinkvision-redis:/data redis:7 redis-server --appendonly yes
+scripts/run_worker.sh
+```
+
+Without a running worker those jobs stay `queued`. See the "Job workers" section of the README for details.
+
 Backend API:
 
 ```text

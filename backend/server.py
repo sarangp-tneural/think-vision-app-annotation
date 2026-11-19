@@ -31,6 +31,8 @@ from emergentintegrations.llm.chat import LlmChat, UserMessage, ImageContent
 
 from pipeline_logic import SPLITS
 import yolo_codec
+from jobs.common import make_beat, run_coroutine, enqueue as enqueue_job, revoke as revoke_job
+from jobs import tasks as job_tasks
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / ".env")
@@ -753,12 +755,16 @@ def _extract_frames_sync(video_bytes: bytes, video_id: str, project_id: str, use
     from pymongo import MongoClient
     sync_client = MongoClient(MONGO_URL)
     sync_db = sync_client[DB_NAME]
+    beat = make_beat(sync_db.videos, video_id)
+    beat(True)
 
     with tempfile.NamedTemporaryFile(suffix=".mp4", delete=False) as f:
         f.write(video_bytes)
         tmp_path = f.name
 
     try:
+        # A re-delivered job (worker crash) must not duplicate frames it already stored: skip those filenames.
+        already = {d["filename"] for d in sync_db.images.find({"from_video": video_id}, {"filename": 1, "_id": 0})}
         cap = cv2.VideoCapture(tmp_path)
         total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT)) or 1
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
@@ -775,7 +781,9 @@ def _extract_frames_sync(video_bytes: bytes, video_id: str, project_id: str, use
             ret, frame = cap.read()
             if not ret:
                 break
-            if idx % interval == 0:
+            if idx % interval == 0 and f"frame_{idx:06d}.jpg" in already:
+                extracted += 1
+            elif idx % interval == 0:
                 ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 85])
                 if ok:
                     img_id = str(uuid.uuid4())
@@ -803,8 +811,14 @@ def _extract_frames_sync(video_bytes: bytes, video_id: str, project_id: str, use
                     except Exception as e:
                         logger.error(f"Frame upload failed: {e}")
                 # Update progress every 5 frames
-                if extracted % 5 == 0:
-                    sync_db.videos.update_one({"id": video_id}, {"$set": {"extracted_count": extracted, "processed_frames": idx}})
+                if extracted and extracted % 5 == 0:
+                    # The video being deleted is the only way to cancel extraction.
+                    res = sync_db.videos.update_one({"id": video_id}, {"$set": {"extracted_count": extracted, "processed_frames": idx, "heartbeat_at": datetime.now(timezone.utc).isoformat()}})
+                    if res.matched_count == 0:
+                        logger.info(f"Video {video_id} deleted mid-extraction; stopping")
+                        cap.release()
+                        return
+            beat()
             idx += 1
         cap.release()
         sync_db.videos.update_one(
@@ -906,17 +920,10 @@ async def process_video(
     secs = interval_seconds if interval_seconds > 0 else None
     await db.videos.update_one({"id": vid}, {"$set": {
         "interval_frames": max(1, interval_frames), "interval_seconds": secs, "status": "queued",
+        "process_user_id": current["id"], "attempts": 0, "error": None,
     }})
-    try:
-        content, _ = await asyncio.to_thread(get_object, v["storage_path"])
-    except Exception as e:
-        await db.videos.update_one({"id": vid}, {"$set": {"status": "failed", "error": str(e)}})
-        raise HTTPException(status_code=500, detail=f"Could not load video: {e}")
-
-    async def _job():
-        await asyncio.to_thread(_extract_frames_sync, content, vid, v["project_id"], current["id"], max(1, interval_frames), secs)
-
-    asyncio.create_task(_job())
+    # The worker loads the file itself, so nothing here is lost if this server restarts.
+    await enqueue_job(job_tasks.extract_frames, [vid], "media", db, "videos", vid)
     return {**v, "status": "queued", "interval_frames": max(1, interval_frames), "interval_seconds": secs}
 
 
@@ -968,78 +975,102 @@ async def auto_label(img_id: str, current=Depends(get_current_user)):
 
 
 # ----------------- Batch Auto-Label ----------------- #
-async def _batch_autolabel_job(job_id: str, project_id: str, image_ids: List[str], user_id: Optional[str] = None):
-    """Iterate images and run auto-label via router (uses trained model if available)."""
-    total = len(image_ids)
-    processed = 0
-    failed = 0
-    labeled = 0
-    skipped = 0
-    source_counts = {"model": 0, "gemini": 0, "model+gemini": 0, "model_no_fallback": 0}
-    await db.batch_jobs.update_one({"id": job_id}, {"$set": {"status": "processing", "total": total}})
+def _batch_autolabel_sync(job_id: str):
+    """Worker-side batch auto-label. Resumable: the image list and a progress cursor live on the batch_jobs
+    doc, so a re-delivered job continues where the dead one stopped (at worst one image is labelled twice)."""
+    from pymongo import MongoClient
+    sync_client = MongoClient(MONGO_URL)
+    sdb = sync_client[DB_NAME]
+    try:
+        job = sdb.batch_jobs.find_one({"id": job_id})
+        if not job or job.get("status") not in ("queued", "processing"):
+            return
+        project_id = job["project_id"]
+        user_id = job.get("user_id")
+        image_ids = job.get("image_ids") or []
+        total = len(image_ids)
+        processed = int(job.get("processed", 0))   # doubles as the cursor into image_ids
+        failed = int(job.get("failed", 0))
+        labeled = int(job.get("labeled", 0))
+        skipped = int(job.get("skipped", 0))
+        source_counts = {"model": 0, "gemini": 0, "model+gemini": 0, "model_no_fallback": 0, **(job.get("source_counts") or {})}
+        beat = make_beat(sdb.batch_jobs, job_id)
+        sdb.batch_jobs.update_one({"id": job_id}, {"$set": {"status": "processing", "total": total, "heartbeat_at": datetime.now(timezone.utc).isoformat()}})
 
-    for img_id in image_ids:
-        try:
-            img = await db.images.find_one({"id": img_id})
-            if not img:
+        def save(extra=None):
+            sdb.batch_jobs.update_one({"id": job_id}, {"$set": {
+                "processed": processed, "labeled": labeled, "failed": failed, "skipped": skipped,
+                "source_counts": source_counts, "heartbeat_at": datetime.now(timezone.utc).isoformat(), **(extra or {})}})
+
+        for img_id in image_ids[processed:]:
+            beat()
+            try:
+                img = sdb.images.find_one({"id": img_id})
+                if not img:
+                    failed += 1
+                    processed += 1
+                    save()
+                    continue
+                data, _ = get_object(img["storage_path"])
+                # Re-read the project and active model per image so settings changed mid-job
+                # (fallback, class restriction, threshold, activated model) apply like single-image labeling.
+                project = sdb.projects.find_one({"id": project_id})
+                active = sdb.models.find_one({"project_id": project_id, "is_active": True, "status": "trained"})
+                sdb.batch_jobs.update_one({"id": job_id}, {"$set": {"current": {
+                    "image_id": img_id, "storage_path": img["storage_path"], "boxes": [], "source": None, "analyzing": True,
+                }}})
+                boxes, source = run_coroutine(_auto_label_router(project_id, data, project=project, active=active))
+                source_counts[source] = source_counts.get(source, 0) + 1
+                if source == "model_no_fallback" and not boxes:
+                    skipped += 1
+                if boxes:
+                    existing = img.get("annotations", [])
+                    changes = {"annotations": existing + boxes, "annotated": True}
+                    if user_id:
+                        changes["annotated_by"] = user_id
+                        changes["annotated_at"] = datetime.now(timezone.utc).isoformat()
+                        if not img.get("assigned_to"):  # owner/admin labeling an unassigned image claims it
+                            changes["assigned_to"] = user_id
+                            changes["review_status"] = "assigned"
+                    # Never touch an image that was submitted for review while the job was running.
+                    res = sdb.images.update_one(
+                        {"id": img_id, "review_status": {"$nin": list(LOCKED_STATUSES)}}, {"$set": changes},
+                    )
+                    if res.matched_count == 0:
+                        skipped += 1
+                        processed += 1
+                        save()
+                        continue
+                    # Merge class labels
+                    sdb.projects.update_one(
+                        {"id": project_id},
+                        {"$addToSet": {"classes": {"$each": sorted({b["label"] for b in boxes})}}},
+                    )
+                    labeled += 1
+                processed += 1
+                save({"current": {"image_id": img_id, "storage_path": img["storage_path"], "boxes": boxes, "source": source, "analyzing": False}})
+            except Exception as e:
+                logger.error(f"Batch label failed for {img_id}: {e}")
                 failed += 1
                 processed += 1
-                continue
-            data, _ = await asyncio.to_thread(get_object, img["storage_path"])
-            # Re-read the project per image so settings changed mid-job
-            # (fallback, class restriction, threshold) apply like single-image labeling.
-            project = await db.projects.find_one({"id": project_id})
-            await db.batch_jobs.update_one({"id": job_id}, {"$set": {"current": {
-                "image_id": img_id, "storage_path": img["storage_path"], "boxes": [], "source": None, "analyzing": True,
-            }}})
-            boxes, source = await _auto_label_router(project_id, data, project=project)
-            source_counts[source] = source_counts.get(source, 0) + 1
-            if source == "model_no_fallback" and not boxes:
-                skipped += 1
-            if boxes:
-                existing = img.get("annotations", [])
-                changes = {"annotations": existing + boxes, "annotated": True}
-                if user_id:
-                    changes["annotated_by"] = user_id
-                    changes["annotated_at"] = datetime.now(timezone.utc).isoformat()
-                    if not img.get("assigned_to"):  # owner/admin labeling an unassigned image claims it
-                        changes["assigned_to"] = user_id
-                        changes["review_status"] = "assigned"
-                # Never touch an image that was submitted for review while the job was running.
-                res = await db.images.update_one(
-                    {"id": img_id, "review_status": {"$nin": list(LOCKED_STATUSES)}}, {"$set": changes},
-                )
-                if res.matched_count == 0:
-                    skipped += 1
-                    processed += 1
-                    continue
-                # Merge class labels
-                await db.projects.update_one(
-                    {"id": project_id},
-                    {"$addToSet": {"classes": {"$each": sorted({b["label"] for b in boxes})}}},
-                )
-                labeled += 1
-            processed += 1
-            await db.batch_jobs.update_one({"id": job_id}, {"$set": {"processed": processed, "labeled": labeled, "failed": failed, "skipped": skipped, "source_counts": source_counts,
-                "current": {"image_id": img_id, "storage_path": img["storage_path"], "boxes": boxes, "source": source, "analyzing": False}}})
-        except Exception as e:
-            logger.error(f"Batch label failed for {img_id}: {e}")
-            failed += 1
-            processed += 1
-            await db.batch_jobs.update_one({"id": job_id}, {"$set": {"processed": processed, "failed": failed}})
+                save()
 
-    await db.batch_jobs.update_one({"id": job_id}, {"$set": {
-        "status": "completed",
-        "current": None,
-        "completed_at": datetime.now(timezone.utc).isoformat(),
-    }})
+        sdb.batch_jobs.update_one({"id": job_id}, {"$set": {
+            "status": "completed",
+            "current": None,
+            "completed_at": datetime.now(timezone.utc).isoformat(),
+        }})
+    except Exception as e:
+        logger.error(f"Batch auto-label {job_id} crashed: {e}")
+        sdb.batch_jobs.update_one({"id": job_id}, {"$set": {"status": "failed", "error": str(e)[:500], "current": None}})
+    finally:
+        sync_client.close()
 
 
 @api_router.post("/projects/{pid}/batch-auto-label")
 async def batch_auto_label(
     pid: str,
     payload: BatchAutoLabelIn,
-    background: BackgroundTasks,
     current=Depends(get_current_user),
 ):
     p = await _require_not_reviewer(pid, current["id"])
@@ -1068,6 +1099,7 @@ async def batch_auto_label(
         "project_id": pid,
         "user_id": current["id"],
         "type": "auto_label",
+        "image_ids": image_ids,   # the job is resumable by a worker that never saw this request
         "skipped": 0,
         "settings_snapshot": {
             "model": (active or {}).get("model_arch") or (active or {}).get("name"),
@@ -1083,14 +1115,15 @@ async def batch_auto_label(
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
     await db.batch_jobs.insert_one(doc)
-    background.add_task(_batch_autolabel_job, job_id, pid, image_ids, current["id"])
+    await enqueue_job(job_tasks.batch_autolabel, [job_id], "gpu", db, "batch_jobs", job_id)
     doc.pop("_id", None)
+    doc.pop("image_ids", None)
     return doc
 
 
 @api_router.get("/batch-jobs/{jid}")
 async def get_batch_job(jid: str, current=Depends(get_current_user)):
-    job = await db.batch_jobs.find_one({"id": jid}, {"_id": 0})
+    job = await db.batch_jobs.find_one({"id": jid}, {"_id": 0, "image_ids": 0})
     if not job:
         raise HTTPException(status_code=404, detail="Not found")
     await _project_access_check(job["project_id"], current["id"])
@@ -1100,7 +1133,7 @@ async def get_batch_job(jid: str, current=Depends(get_current_user)):
 @api_router.get("/projects/{pid}/batch-jobs")
 async def list_batch_jobs(pid: str, current=Depends(get_current_user)):
     await _verify_project(pid, current["id"])
-    jobs = await db.batch_jobs.find({"project_id": pid}, {"_id": 0}).to_list(200)
+    jobs = await db.batch_jobs.find({"project_id": pid}, {"_id": 0, "image_ids": 0}).to_list(200)
     jobs.sort(key=lambda x: x.get("created_at", ""), reverse=True)
     return jobs
 
@@ -1859,6 +1892,8 @@ def _train_yolo_sync(job_id: str, project_id: str, model_arch: str, epochs: int)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     sync_client = MongoClient(MONGO_URL)
     sync_db = sync_client[DB_NAME]
+    beat = make_beat(sync_db.models, job_id)  # heartbeat_at: lets jobs/reconcile.py tell "slow" from "worker died"
+    beat(True)
 
     tmp_root = tempfile.mkdtemp(prefix=f"yolo_train_{job_id}_")
     try:
@@ -1888,6 +1923,7 @@ def _train_yolo_sync(job_id: str, project_id: str, model_arch: str, epochs: int)
         random.shuffle(docs)
         split = max(1, int(len(docs) * 0.8))
         for i, img in enumerate(docs):
+            beat()
             try:
                 data, ct = get_object(img["storage_path"])
                 pim = PILImage.open(io.BytesIO(data)).convert("RGB")
@@ -1935,6 +1971,7 @@ def _train_yolo_sync(job_id: str, project_id: str, model_arch: str, epochs: int)
         cancel_state = {"cancelled": False}
 
         def _check_cancel(trainer, phase: str):
+            beat()
             m = sync_db.models.find_one({"id": job_id}, {"cancel_requested": 1})
             if m and m.get("cancel_requested"):
                 cancel_state["cancelled"] = True
@@ -2102,12 +2139,16 @@ def _yolo_predict_sync(weights_path: str, image_bytes: bytes, classes: List[str]
     return boxes
 
 
-async def _auto_label_router(project_id: str, image_bytes: bytes, project=None) -> tuple:
+_UNSET = object()
+
+
+async def _auto_label_router(project_id: str, image_bytes: bytes, project=None, active=_UNSET) -> tuple:
     """Same as _auto_label_router_unfiltered, but in a project with locked classes it can never introduce a
     new class: labels are mapped back (case-insensitively) to the existing spelling and unknown ones dropped."""
     if project is None:
         project = await db.projects.find_one({"id": project_id})
-    boxes, source = await _auto_label_router_unfiltered(project_id, image_bytes, project=project)
+    extra = {} if active is _UNSET else {"active": active}
+    boxes, source = await _auto_label_router_unfiltered(project_id, image_bytes, project=project, **extra)
     if project and project.get("classes_locked"):
         by_lower = {c.lower(): c for c in project.get("classes", [])}
         kept = []
@@ -2119,7 +2160,7 @@ async def _auto_label_router(project_id: str, image_bytes: bytes, project=None) 
     return boxes, source
 
 
-async def _auto_label_router_unfiltered(project_id: str, image_bytes: bytes, project=None) -> tuple:
+async def _auto_label_router_unfiltered(project_id: str, image_bytes: bytes, project=None, active=_UNSET) -> tuple:
     """Returns (boxes, source). source in {'model', 'gemini', 'model+gemini', 'model_no_fallback'}.
     Applies per-project settings: confidence_threshold, fallback_to_gemini, min_boxes_threshold."""
     if project is None:
@@ -2130,7 +2171,9 @@ async def _auto_label_router_unfiltered(project_id: str, image_bytes: bytes, pro
     fallback_enabled = settings.get("fallback_to_gemini", False)
     min_boxes = settings.get("min_boxes_threshold", 1)
 
-    active = await db.models.find_one({"project_id": project_id, "is_active": True, "status": "trained"})
+    # Callers on another thread/loop (the batch worker) pass `active` so this never touches the Motor client.
+    if active is _UNSET:
+        active = await db.models.find_one({"project_id": project_id, "is_active": True, "status": "trained"})
     model_boxes = []
     model_ran = False
     if active and active.get("weights_path"):
@@ -2364,6 +2407,8 @@ async def startup():
         await db.videos.create_index([("id", 1)])
         await db.videos.create_index([("project_id", 1)])
         await db.batch_jobs.create_index([("project_id", 1)])
+        await db.batch_jobs.create_index([("status", 1)])
+        await db.videos.create_index([("status", 1)])
         await db.versions.create_index([("project_id", 1)])
         await db.comments.create_index([("id", 1)])
         logger.info("MongoDB indexes ensured")

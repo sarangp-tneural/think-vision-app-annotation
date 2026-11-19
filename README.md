@@ -18,7 +18,7 @@ A Roboflow-style computer vision platform: upload images and video, annotate dat
 | Frontend | React 19, React Router 7, Tailwind, shadcn/ui, Recharts, CRACO |
 | Backend  | FastAPI, Motor (MongoDB), PyJWT, bcrypt                      |
 | ML       | Ultralytics YOLOv8 (CPU PyTorch), OpenCV                     |
-| Services | MongoDB, Emergent LLM + object storage, Resend (email)       |
+| Services | MongoDB, Redis + Celery (job queue), Emergent LLM + object storage, Resend (email) |
 
 ## Project structure
 
@@ -82,6 +82,8 @@ ALLOWED_EMAIL_DOMAIN=         # e.g. tneuralai.com; leave empty for open registr
 RESEND_API_KEY=               # team invite emails are skipped if empty
 SENDER_EMAIL=onboarding@resend.dev
 APP_URL=http://localhost:3000 # used for links in invite emails
+REDIS_URL=redis://localhost:6379/0  # job queue broker (default shown)
+JOB_STALE_SECONDS=300         # a running job with no heartbeat for this long is treated as orphaned and re-queued
 ```
 
 Start the server:
@@ -91,6 +93,23 @@ uvicorn server:app --reload --host 0.0.0.0 --port 8000
 ```
 
 The API is served under `/api`, and interactive docs are at http://localhost:8000/docs.
+
+### Job workers (Redis + Celery)
+
+Local YOLO training, video frame extraction and batch auto-label run on a Celery worker, not inside the API process, so a running job survives an API restart. Remote (SSH) training, the deploy pipeline and dataset import still run inside the API.
+
+```bash
+docker run -d --name thinkvision-redis -p 6379:6379 -v thinkvision-redis:/data redis:7 redis-server --appendonly yes
+cd backend && scripts/run_worker.sh        # both workers; or: scripts/run_worker.sh gpu | media
+```
+
+- `gpu` queue (concurrency 1): training and batch auto-label, so two jobs never share the GPU.
+- `media` queue (concurrency 2): video extraction. Run `-B` (celery beat) on this worker only, exactly as `run_worker.sh` does. It runs the reconciler every 60 s.
+- Keep Redis persistence on (`--appendonly yes` above). Without it a Redis restart loses queued jobs. The reconciler re-queues orphaned jobs that were already running or that never reached the queue, but not jobs still waiting in a lost queue.
+- If the worker dies mid-job (`kill -9`, OOM, reboot), the reconciler notices the missing heartbeat after `JOB_STALE_SECONDS` and re-queues the job, up to 3 times, then marks it `failed` ("Worker lost"). Training restarts from epoch 0. Video extraction and batch auto-label continue where they stopped.
+- If Redis is down when you start a job, the API returns 503 and the job is marked `failed`.
+- For production, run each worker as its own systemd unit next to `thinkvision.service`, with `ExecStart=/path/to/backend/scripts/run_worker.sh gpu` (and `media`), the same `WorkingDirectory` and `EnvironmentFile` as the API, and `Restart=always`.
+- Each worker process keeps its own loaded-model cache. Deleting a model in the API frees nothing in a running worker until it restarts. Harmless, but it holds some memory.
 
 ## Manager dashboard
 

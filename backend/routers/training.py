@@ -23,7 +23,6 @@ def register(s):
     @router.post("/projects/{pid}/train-real")
     async def train_real_model(
         pid: str,
-        background: BackgroundTasks,
         epochs: int = 0,
         model_arch: str = "yolov8n",
         current=Depends(get_current_user),
@@ -54,9 +53,8 @@ def register(s):
         await db.models.insert_one(doc)
         doc.pop("_id", None)
 
-        async def _job():
-            await asyncio.to_thread(s._train_yolo_sync, mid, pid, model_arch, effective_epochs)
-        background.add_task(_job)
+        # Runs on the worker (queue "gpu", one job at a time) so it survives an API restart.
+        await s.enqueue_job(s.job_tasks.train_yolo, [mid, pid, model_arch, effective_epochs], "gpu", db, "models", mid)
         await s._log_activity(pid, current["id"], "training_started", {"model_id": mid, "epochs": effective_epochs, "auto_scaled": epochs == 0})
         return doc
 
@@ -176,6 +174,7 @@ def register(s):
         await db.models.update_one({"id": mid}, {"$set": {"cancel_requested": True}})
         if m.get("status") == "queued":
             await db.models.update_one({"id": mid}, {"$set": {"status": "cancelled"}})
+            await asyncio.to_thread(s.revoke_job, m.get("task_id"))  # the task also re-checks status when it starts
         await s._log_activity(m["project_id"], current["id"], "training_cancelled", {"model_id": mid})
         return {"ok": True}
 
