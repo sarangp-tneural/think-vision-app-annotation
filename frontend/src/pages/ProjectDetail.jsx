@@ -484,29 +484,30 @@ export default function ProjectDetail() {
   };
 
   const canReview = canManage || myRole === "reviewer";
-  const openBulkApprove = async () => {
+  const openBulkApprove = async (decision = "approve") => {
     try {
       const known = new Map((await api.get(`/projects/${pid}/images/ids`)).data.map((i) => [i.id, i.review_status]));
       const submitted = [...selectedIds].filter((id) => known.get(id) === "submitted").length;
       if (submitted === 0) return toast.info("None of the selected images are in review");
-      setApproveInfo({ submitted, total: selectedIds.size });
+      setApproveInfo({ submitted, total: selectedIds.size, decision });
     } catch (e) { toast.error("Could not check the selection"); }
   };
   const confirmBulkApprove = async () => {
     setApproving(true);
+    const decision = approveInfo?.decision || "approve";
     try {
-      const { data } = await api.post(`/projects/${pid}/images/bulk-review`, { image_ids: [...selectedIds], decision: "approve" });
+      const { data } = await api.post(`/projects/${pid}/images/bulk-review`, { image_ids: [...selectedIds], decision });
       const skipped = [
         data.skipped_not_submitted && `${data.skipped_not_submitted} not in review`,
         data.skipped_other_reviewer && `${data.skipped_other_reviewer} assigned to another reviewer`,
         data.skipped_own && `${data.skipped_own} are your own`,
       ].filter(Boolean);
-      toast.success(`${data.approved} approved${skipped.length ? ` (${skipped.join(", ")} skipped)` : ""}`);
+      toast.success(`${data.approved ?? data.rejected} ${decision === "reject" ? "rejected" : "approved"}${skipped.length ? ` (${skipped.join(", ")} skipped)` : ""}`);
       setApproveInfo(null);
       setSelectedIds(new Set());
       load();
     } catch (e) {
-      toast.error(e.response?.data?.detail || "Bulk approve failed");
+      toast.error(e.response?.data?.detail || `Bulk ${decision} failed`);
     } finally {
       setApproving(false);
     }
@@ -1105,26 +1106,36 @@ export default function ProjectDetail() {
                 {canReview && selectedIds.size > 0 && (
                   <Button
                     variant="outline"
-                    onClick={openBulkApprove}
+                    onClick={() => openBulkApprove("approve")}
                     className="rounded-sm border-[#22C55E] text-[#22C55E] bg-transparent hover:bg-[#22C55E]/10 text-xs uppercase tracking-[0.2em]"
                     data-testid="bulk-approve-btn"
                   >
                     <CheckCircle2 className="w-3 h-3 mr-2" /> Approve ({selectedIds.size})
                   </Button>
                 )}
+                {canReview && selectedIds.size > 0 && (
+                  <Button
+                    variant="outline"
+                    onClick={() => openBulkApprove("reject")}
+                    className="rounded-sm border-destructive text-destructive bg-transparent hover:bg-destructive/10 text-xs uppercase tracking-[0.2em]"
+                    data-testid="bulk-reject-btn"
+                  >
+                    <XCircle className="w-3 h-3 mr-2" /> Reject ({selectedIds.size})
+                  </Button>
+                )}
                 <AlertDialog open={!!approveInfo} onOpenChange={(o) => { if (!o && !approving) setApproveInfo(null); }}>
                   <AlertDialogContent className="bg-[#121212] border-[#27272A] rounded-sm">
                     <AlertDialogHeader>
-                      <AlertDialogTitle className="font-heading tracking-tight">Approve {approveInfo?.submitted} image{approveInfo?.submitted === 1 ? "" : "s"}?</AlertDialogTitle>
+                      <AlertDialogTitle className="font-heading tracking-tight">{approveInfo?.decision === "reject" ? "Reject" : "Approve"} {approveInfo?.submitted} image{approveInfo?.submitted === 1 ? "" : "s"}?</AlertDialogTitle>
                       <AlertDialogDescription>
-                        This marks them approved and notifies the annotators.
+                        {approveInfo?.decision === "reject" ? "This marks them rejected and notifies the annotators." : "This marks them approved and notifies the annotators."}
                         {approveInfo && approveInfo.submitted < approveInfo.total ? ` ${approveInfo.total - approveInfo.submitted} of the ${approveInfo.total} selected are not in review and will be skipped.` : ""}
                       </AlertDialogDescription>
                     </AlertDialogHeader>
                     <AlertDialogFooter>
                       <AlertDialogCancel disabled={approving} className="rounded-sm">Cancel</AlertDialogCancel>
-                      <Button onClick={confirmBulkApprove} disabled={approving} className="rounded-sm bg-[#22C55E] text-black hover:bg-[#22C55E]/90" data-testid="bulk-approve-confirm">
-                        {approving ? "Approving..." : "Approve"}
+                      <Button onClick={confirmBulkApprove} disabled={approving} className={approveInfo?.decision === "reject" ? "rounded-sm bg-destructive text-white hover:bg-destructive/90" : "rounded-sm bg-[#22C55E] text-black hover:bg-[#22C55E]/90"} data-testid="bulk-approve-confirm">
+                        {approveInfo?.decision === "reject" ? (approving ? "Rejecting..." : "Reject") : (approving ? "Approving..." : "Approve")}
                       </Button>
                     </AlertDialogFooter>
                   </AlertDialogContent>

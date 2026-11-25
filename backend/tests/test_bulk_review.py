@@ -54,3 +54,13 @@ def test_bulk_approve(client, db):
     r = client.post(url, json={"image_ids": ["s3"]}, headers=owner)
     assert r.json()["approved"] == 1
     assert db.activity_log.count_documents({"project_id": pid, "action": "bulk_approved"}) == 2
+    # bulk reject uses the same eligibility rules
+    db.images.insert_many([
+        {"id": "r1", "project_id": pid, "review_status": "submitted", "assigned_to": ann_id},
+        {"id": "r2", "project_id": pid, "review_status": "assigned"},
+    ])
+    r = client.post(url, json={"image_ids": ["r1", "r2"], "decision": "reject"}, headers=rev)
+    assert r.status_code == 200 and r.json()["rejected"] == 1 and r.json()["skipped_not_submitted"] == 1
+    assert db.images.find_one({"id": "r1"})["review_status"] == "rejected"
+    assert db.images.find_one({"id": "r2"})["review_status"] == "assigned"
+    assert client.post(url, json={"image_ids": ["r1"], "decision": "bogus"}, headers=rev).status_code == 400

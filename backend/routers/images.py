@@ -309,9 +309,10 @@ def register(s):
 
     @router.post("/projects/{pid}/images/bulk-review")
     async def bulk_review_images(pid: str, payload: BulkReviewIn, current=Depends(get_current_user)):
-        """Approve many submitted images at once. Same rules as POST /images/{id}/review, applied per image."""
-        if payload.decision != "approve":
-            raise HTTPException(status_code=400, detail="Only bulk approve is supported")
+        """Approve or reject many submitted images at once. Same rules as POST /images/{id}/review, applied per image."""
+        if payload.decision not in ("approve", "reject"):
+            raise HTTPException(status_code=400, detail="Invalid decision")
+        approving = payload.decision == "approve"
         project = await s._verify_project(pid, current["id"])
         tid = project.get("team_id")
         role = "owner"
@@ -338,7 +339,20 @@ def register(s):
             else:
                 eligible.append(d)
         approved = 0
-        if eligible:
+        if eligible and not approving:
+            res = await db.images.update_many(
+                {"id": {"$in": [d["id"] for d in eligible]}, "project_id": pid, "review_status": "submitted"},
+                {"$set": {"review_status": "rejected", "review_notes": "", "reviewed_by": me,
+                          "reviewed_at": datetime.now(timezone.utc).isoformat()}})
+            approved = res.modified_count
+            await s._log_activity(pid, me, "bulk_rejected", {"count": approved})
+            per_user = {}
+            for d in eligible:
+                if d.get("assigned_to") and d["assigned_to"] != me:
+                    per_user[d["assigned_to"]] = per_user.get(d["assigned_to"], 0) + 1
+            for uid, n in per_user.items():
+                await s._notify(uid, "rejected", f"{n} of your annotation(s) were rejected in '{project['name']}'", project_id=pid)
+        elif eligible:
             res = await db.images.update_many(
                 {"id": {"$in": [d["id"] for d in eligible]}, "project_id": pid, "review_status": "submitted"},
                 {"$set": {"review_status": "approved", "review_notes": "", "reviewed_by": me,
@@ -352,7 +366,7 @@ def register(s):
             for uid, n in per_user.items():
                 await s._notify(uid, "review_completed", f"{n} of your annotation(s) were approved in '{project['name']}'", project_id=pid)
             await s._maybe_send_retrain_nudge(project, me)
-        return {"approved": approved, "skipped_not_submitted": not_submitted + (len(ids) - len(docs)),
+        return {"approved" if approving else "rejected": approved, "skipped_not_submitted": not_submitted + (len(ids) - len(docs)),
                 "skipped_other_reviewer": other_reviewer, "skipped_own": own}
 
     @router.post("/images/{img_id}/withdraw")
