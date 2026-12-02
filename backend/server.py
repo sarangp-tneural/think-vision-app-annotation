@@ -1689,6 +1689,16 @@ async def _export_dataset(pid, format, train_pct, valid_pct, test_pct, image_ids
     if skipped_unknown:
         logger.warning(f"Export of project {pid}: skipped {skipped_unknown} box(es) with labels not in project.classes")
     buf.seek(0)
+    if images:
+        # Record what was exported so the UI can offer "not yet exported". The zip is already built, so a failed
+        # part never marks its images.
+        now = datetime.now(timezone.utc).isoformat()
+        batch_id = str(uuid.uuid4())
+        await db.images.update_many({"project_id": pid, "id": {"$in": [i["id"] for i in images]}},
+                                    {"$set": {"exported_at": now, "export_batch_id": batch_id}})
+        await db.export_batches.insert_one({"id": batch_id, "project_id": pid, "user_id": current["id"],
+                                            "format": format, "count": len(images), "part": batch[0] if batch else None,
+                                            "created_at": now})
     return StreamingResponse(
         buf,
         media_type="application/zip",
@@ -2401,6 +2411,8 @@ async def startup():
         await db.models.create_index([("project_id", 1), ("status", 1)])
         await db.images.create_index([("id", 1)])
         await db.images.create_index([("project_id", 1), ("annotated", 1)])
+        await db.images.create_index([("project_id", 1), ("exported_at", 1)])
+        await db.export_batches.create_index([("project_id", 1), ("created_at", -1)])
         await db.users.create_index([("id", 1)])
         await db.projects.create_index([("id", 1)])
         await db.teams.create_index([("id", 1)])

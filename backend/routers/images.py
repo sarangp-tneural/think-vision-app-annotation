@@ -3,7 +3,7 @@ import asyncio
 import hashlib
 import io
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, UploadFile, File
 from fastapi.responses import Response
@@ -145,10 +145,36 @@ def register(s):
         return await db.images.aggregate(pipeline).to_list(limit or 10000)
 
     @router.get("/projects/{pid}/images/ids")
-    async def list_image_ids(pid: str, status: Optional[str] = None, assignee: Optional[str] = None, current=Depends(get_current_user)):
-        """Every matching image as {id, review_status}, in grid order, so select-all / bulk actions cover the whole project."""
+    async def list_image_ids(pid: str, status: Optional[str] = None, assignee: Optional[str] = None,
+                             sort: str = Query("created_desc", pattern="^(created_desc|created_asc)$"),
+                             exported: Optional[bool] = None, limit: Optional[int] = Query(None, ge=1),
+                             date_from: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+                             date_to: Optional[str] = Query(None, pattern=r"^\d{4}-\d{2}-\d{2}$"),
+                             current=Depends(get_current_user)):
+        """Every matching image as {id, review_status, exported_at}, in grid order, so select-all / bulk actions cover the whole project.
+        `sort=created_asc` gives a stable oldest-first order for range exports; `exported=false` keeps only images
+        never exported, `limit` caps the result."""
         q = await _image_query(pid, status, assignee, current)
-        return await db.images.find(q, {"_id": 0, "id": 1, "review_status": 1}).sort([("created_at", -1), ("id", -1)]).to_list(None)
+        if exported is True:
+            q["exported_at"] = {"$exists": True, "$ne": None}
+        elif exported is False:
+            q["exported_at"] = {"$in": [None, ""]}  # matches missing too
+        if date_from or date_to:
+            # created_at is an ISO string (UTC), so day bounds compare lexicographically; date_to is inclusive.
+            rng = {}
+            try:
+                if date_from:
+                    rng["$gte"] = date_from
+                if date_to:
+                    rng["$lt"] = (datetime.strptime(date_to, "%Y-%m-%d") + timedelta(days=1)).strftime("%Y-%m-%d")
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Invalid date")
+            q["created_at"] = rng
+        d = 1 if sort == "created_asc" else -1
+        cur =db.images.find(q, {"_id": 0, "id": 1, "review_status": 1, "exported_at": 1}).sort([("created_at", d), ("id", d)])
+        if limit:
+            cur = cur.limit(limit)
+        return await cur.to_list(limit or None)
 
     @router.get("/projects/{pid}/images/counts")
     async def image_counts(pid: str, current=Depends(get_current_user)):

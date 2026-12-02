@@ -66,6 +66,14 @@ export default function ProjectDetail() {
   const [exportFormat, setExportFormat] = useState("yolo");
   const [exporting, setExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState("");
+  // Export scope: all | selected | range | unexported. approvedList is every approved image, newest first.
+  const [exportScope, setExportScope] = useState("all");
+  const [rangeFrom, setRangeFrom] = useState("1");
+  const [rangeTo, setRangeTo] = useState("5000");
+  const [unexportedLimit, setUnexportedLimit] = useState("5000");
+  const [approvedList, setApprovedList] = useState(null);
+  const [dateFrom, setDateFrom] = useState(""); // YYYY-MM-DD, filters by upload date (inclusive)
+  const [dateTo, setDateTo] = useState("");
   const [approveInfo, setApproveInfo] = useState(null); // { submitted, total } while the bulk-approve confirm is open
   const [approving, setApproving] = useState(false);
   const [bulkUser, setBulkUser] = useState("");
@@ -423,11 +431,47 @@ export default function ProjectDetail() {
     setSelectedIds(next);
   };
 
-  // Zip of the selected images (or every approved image when nothing is selected) with their annotations
+  // Load approved ids (newest first, with exported_at) whenever the export dialog opens, for scope counts.
+  useEffect(() => {
+    if (!exportOpen) return;
+    setExportScope(selectedIds.size > 0 ? "selected" : "all");
+    setDateFrom(""); setDateTo("");
+    // eslint-disable-next-line
+  }, [exportOpen]);
+  // Reload when the dialog opens or the date filter changes (the date filter narrows every scope).
+  useEffect(() => {
+    if (!exportOpen) return;
+    let stale = false;
+    setApprovedList(null);
+    const params = { status: "approved", sort: "created_desc", ...(dateFrom && { date_from: dateFrom }), ...(dateTo && { date_to: dateTo }) };
+    api.get(`/projects/${pid}/images/ids`, { params })
+      .then((r) => { if (!stale) setApprovedList(r.data); }).catch(() => { if (!stale) setApprovedList([]); });
+    return () => { stale = true; };
+    // eslint-disable-next-line
+  }, [exportOpen, dateFrom, dateTo]);
+
+  // Ids the current scope would export (null while loading).
+  const scopedIds = () => {
+    if (!approvedList) return null;
+    if (exportScope === "selected") return approvedList.filter((i) => selectedIds.has(i.id)).map((i) => i.id);
+    if (exportScope === "range") {
+      const from = Math.max(1, parseInt(rangeFrom, 10) || 1), to = parseInt(rangeTo, 10) || approvedList.length;
+      return approvedList.slice(from - 1, Math.max(from - 1, to)).map((i) => i.id);
+    }
+    if (exportScope === "unexported") {
+      const left = approvedList.filter((i) => !i.exported_at);
+      const n = parseInt(unexportedLimit, 10);
+      return (n > 0 ? left.slice(0, n) : left).map((i) => i.id);
+    }
+    return approvedList.map((i) => i.id);
+  };
+  const scopeCount = scopedIds()?.length;
+  const exportedCount = approvedList ? approvedList.filter((i) => i.exported_at).length : 0;
+
+  // Zip of the chosen scope (all approved / selected / a range / not yet exported) with their annotations
   const runExport = async () => {
     setExporting(true);
     try {
-      const ids = [...selectedIds];
       const save = (res, name) => {
         const url = URL.createObjectURL(res.data);
         const a = document.createElement("a");
@@ -439,12 +483,9 @@ export default function ProjectDetail() {
       // Approved ids to export: the selection, or every approved image in the project.
       let approvedIds = null;
       if (exportFormat !== "split") {
-        if (ids.length) {
-          const known = new Map((await api.get(`/projects/${pid}/images/ids`)).data.map((i) => [i.id, i.review_status]));
-          approvedIds = ids.filter((id) => known.get(id) === "approved");
-        } else {
-          approvedIds = (await api.get(`/projects/${pid}/images/ids`, { params: { status: "approved" } })).data.map((i) => i.id);
-        }
+        approvedIds = scopedIds();
+        if (!approvedIds) { toast.error("Still loading images, try again"); return; }
+        if (!approvedIds.length) { toast.error("No approved images in this scope"); return; }
       }
       if (approvedIds && approvedIds.length > MAX_EXPORT_PART) {
         // Too big for one zip: download equal parts. All parts share the top-level "dataset/" folder
@@ -465,8 +506,8 @@ export default function ProjectDetail() {
         }
         toast.success(`Downloaded ${parts} zips. Extract them all into the same folder and they merge into one dataset folder.${skipped ? ` ${skipped} not approved and skipped.` : ""}`);
       } else {
-        const res = ids.length
-          ? await api.post(`/projects/${pid}/export`, { format: exportFormat, image_ids: ids }, { responseType: "blob" })
+        const res = approvedIds
+          ? await api.post(`/projects/${pid}/export`, { format: exportFormat, image_ids: approvedIds }, { responseType: "blob" })
           : await api.get(`/projects/${pid}/export`, { params: { format: exportFormat }, responseType: "blob" });
         save(res, `${project.name}_${exportFormat}.zip`);
         const skipped = parseInt(res.headers["x-skipped-not-approved"] || "0", 10);
@@ -1093,6 +1134,42 @@ export default function ProjectDetail() {
                           <SelectItem value="voc">Pascal VOC</SelectItem>
                         </SelectContent>
                       </Select>
+                      <Label className="text-[10px] uppercase tracking-[0.2em] text-muted-foreground">Uploaded between (optional)</Label>
+                      <div className="flex items-center gap-2">
+                        <Input type="date" value={dateFrom} max={dateTo || undefined} onChange={(e) => setDateFrom(e.target.value)} className="w-40 h-8 rounded-sm bg-transparent border-[#27272A]" data-testid={DATASET_EXPORT.dateFrom} />
+                        <span className="text-xs text-muted-foreground">and</span>
+                        <Input type="date" value={dateTo} min={dateFrom || undefined} onChange={(e) => setDateTo(e.target.value)} className="w-40 h-8 rounded-sm bg-transparent border-[#27272A]" data-testid={DATASET_EXPORT.dateTo} />
+                        {(dateFrom || dateTo) && <button type="button" className="text-xs text-muted-foreground underline" onClick={() => { setDateFrom(""); setDateTo(""); }}>Clear</button>}
+                      </div>
+                      <Label className="text-[10px] uppercase tracking-[0.2em] text-muted-foreground">Which images</Label>
+                      <div className="space-y-2 text-sm" data-testid={DATASET_EXPORT.scope}>
+                        {[["all", "All approved"], ...(selectedIds.size > 0 ? [["selected", `Selected (${selectedIds.size})`]] : []), ["range", "Range (newest first)"], ["unexported", "Not yet exported"]].map(([v, label]) => (
+                          <label key={v} className="flex items-center gap-2 cursor-pointer">
+                            <input type="radio" name="export-scope" checked={exportScope === v} onChange={() => setExportScope(v)} />
+                            {label}
+                          </label>
+                        ))}
+                        {exportScope === "range" && (
+                          <div className="flex items-center gap-2 pl-6">
+                            <span className="text-xs text-muted-foreground">From #</span>
+                            <Input type="number" min="1" value={rangeFrom} onChange={(e) => setRangeFrom(e.target.value)} className="w-24 h-8 rounded-sm bg-transparent border-[#27272A]" data-testid={DATASET_EXPORT.rangeFrom} />
+                            <span className="text-xs text-muted-foreground">to #</span>
+                            <Input type="number" min="1" value={rangeTo} onChange={(e) => setRangeTo(e.target.value)} className="w-24 h-8 rounded-sm bg-transparent border-[#27272A]" data-testid={DATASET_EXPORT.rangeTo} />
+                          </div>
+                        )}
+                        {exportScope === "unexported" && (
+                          <div className="flex items-center gap-2 pl-6">
+                            <span className="text-xs text-muted-foreground">Next</span>
+                            <Input type="number" min="1" value={unexportedLimit} onChange={(e) => setUnexportedLimit(e.target.value)} className="w-24 h-8 rounded-sm bg-transparent border-[#27272A]" data-testid={DATASET_EXPORT.limit} />
+                            <span className="text-xs text-muted-foreground">images (blank = all remaining)</span>
+                          </div>
+                        )}
+                        <p className="text-xs text-muted-foreground" data-testid={DATASET_EXPORT.summary}>
+                          {approvedList
+                            ? `${exportFormat === "split" ? approvedList.length : scopeCount} to export. ${approvedList.length} approved, ${exportedCount} already exported, ${approvedList.length - exportedCount} remaining.`
+                            : "Counting..."}
+                        </p>
+                      </div>
                       <p className="text-xs text-muted-foreground">Downloads a zip with the images and their annotations. Only approved images are included. Above 20,000 images the export is split into several zips; extract them all into the same folder to get one dataset.</p>
                     </div>
                     <DialogFooter>

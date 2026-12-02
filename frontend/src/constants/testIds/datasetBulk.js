@@ -11,4 +11,11 @@ export const DATASET_EXPORT = {
   dialog: "dataset-export-dialog",
   format: "dataset-export-format",
   confirm: "dataset-export-confirm",
+  scope: "dataset-export-scope",
+  rangeFrom: "dataset-export-range-from",
+  rangeTo: "dataset-export-range-to",
+  limit: "dataset-export-limit",
+  summary: "dataset-export-summary",
+  dateFrom: "dataset-export-date-from",
+  dateTo: "dataset-export-date-to",
 };

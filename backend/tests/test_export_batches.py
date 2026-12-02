@@ -51,3 +51,40 @@ def test_parts_merge(client, db, fmt):
         assert sorted(i["id"] for i in coco_imgs) == list(range(5))
         assert sorted(a["id"] for a in coco_anns) == list(range(1, 6))
         assert {a["image_id"] for a in coco_anns} == set(range(5))
+
+
+def test_export_marks_images_and_ids_filters(client, db):
+    r = client.post("/api/auth/register", json={"email": "eb_mark@example.com", "password": "pw123456", "name": "eb"})
+    h = {"Authorization": f"Bearer {r.json()['token']}"}
+    team = next(t for t in client.get("/api/teams", headers=h).json() if t["is_personal"])["id"]
+    pid = client.post("/api/projects", json={"name": "EBM", "team_id": team}, headers=h).json()["id"]
+    db.projects.update_one({"id": pid}, {"$set": {"classes": ["a"]}})
+    ids = [f"m{i:02d}" for i in range(12)]
+    db.images.insert_many([{"id": i, "project_id": pid, "filename": f"{i}.jpg", "review_status": "approved", "annotated": True,
+                            "created_at": f"2026-01-01T00:00:{n:02d}", "annotations": []} for n, i in enumerate(ids)])
+    q = {"status": "approved", "sort": "created_asc"}
+    first = client.get(f"/api/projects/{pid}/images/ids", params=q, headers=h).json()
+    assert [i["id"] for i in first] == ids
+    res = client.post(f"/api/projects/{pid}/export", json={"format": "yolo", "image_ids": ids[:5]}, headers=h)
+    assert res.status_code == 200, res.text
+    left = client.get(f"/api/projects/{pid}/images/ids", params={**q, "exported": "false"}, headers=h).json()
+    assert [i["id"] for i in left] == ids[5:]
+    nxt = client.get(f"/api/projects/{pid}/images/ids", params={**q, "exported": "false", "limit": 3}, headers=h).json()
+    assert [i["id"] for i in nxt] == ids[5:8]
+    done = client.get(f"/api/projects/{pid}/images/ids", params={**q, "exported": "true"}, headers=h).json()
+    assert [i["id"] for i in done] == ids[:5]
+
+
+def test_ids_date_filter(client, db):
+    r = client.post("/api/auth/register", json={"email": "eb_date@example.com", "password": "pw123456", "name": "eb"})
+    h = {"Authorization": f"Bearer {r.json()['token']}"}
+    team = next(t for t in client.get("/api/teams", headers=h).json() if t["is_personal"])["id"]
+    pid = client.post("/api/projects", json={"name": "EBD", "team_id": team}, headers=h).json()["id"]
+    days = ["2026-03-01T10:00:00+00:00", "2026-03-02T23:59:00+00:00", "2026-03-03T00:00:00+00:00", "2026-03-05T08:00:00+00:00"]
+    db.images.insert_many([{"id": f"d{n}", "project_id": pid, "filename": f"d{n}.jpg", "review_status": "approved",
+                            "annotated": True, "created_at": c, "annotations": []} for n, c in enumerate(days)])
+    get = lambda **p: [i["id"] for i in client.get(f"/api/projects/{pid}/images/ids", params={"sort": "created_asc", **p}, headers=h).json()]
+    assert get(date_from="2026-03-02", date_to="2026-03-03") == ["d1", "d2"]  # to-date is inclusive
+    assert get(date_from="2026-03-04") == ["d3"]
+    assert get(date_to="2026-03-01") == ["d0"]
+    assert client.get(f"/api/projects/{pid}/images/ids", params={"date_from": "bad"}, headers=h).status_code == 422
