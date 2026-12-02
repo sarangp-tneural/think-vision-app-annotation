@@ -2,6 +2,7 @@
 import asyncio
 import logging
 import os
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -12,6 +13,9 @@ logger = logging.getLogger(__name__)
 # A running job must touch its doc at least this often; reconcile treats older ones as orphaned.
 STALE_AFTER_SECONDS = int(os.environ.get("JOB_STALE_SECONDS", "300"))
 MAX_ATTEMPTS = 3
+# CELERY_EAGER=1 (or JOB_MODE=inline): run jobs inside the API process, no Redis or worker needed.
+def inline_jobs() -> bool:  # read per call: .env is loaded after this module is imported
+    return os.environ.get("CELERY_EAGER") == "1" or os.environ.get("JOB_MODE") == "inline"
 
 
 def now_iso() -> str:
@@ -55,7 +59,11 @@ async def enqueue(task, args: list, queue: str, db, coll: str, doc_id: str):
     task_id = str(uuid.uuid4())
     await db[coll].update_one({"id": doc_id}, {"$set": {"task_id": task_id, "queued_at": now_iso(), "heartbeat_at": now_iso()}})
     try:
-        await asyncio.to_thread(task.apply_async, args=args, queue=queue, task_id=task_id)
+        if inline_jobs():
+            # No Redis/worker: run the task in a background thread of this API process, like before Celery.
+            threading.Thread(target=task.apply, kwargs={"args": args, "task_id": task_id}, daemon=True).start()
+        else:
+            await asyncio.to_thread(task.apply_async, args=args, queue=queue, task_id=task_id)
     except Exception as e:
         logger.error(f"Could not enqueue {task.name} for {doc_id}: {e}")
         await db[coll].update_one({"id": doc_id}, {"$set": {"status": "failed", "error": "Job queue unavailable"}})
@@ -73,7 +81,7 @@ def enqueue_sync(task, args: list, queue: str, coll, doc_id: str):
 
 def revoke(task_id):
     """Best-effort: drop a still-queued Celery task. Redis being down must not block a cancel."""
-    if not task_id:
+    if not task_id or inline_jobs():
         return
     try:
         from celery_app import celery
