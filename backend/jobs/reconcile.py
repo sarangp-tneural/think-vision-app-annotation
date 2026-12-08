@@ -22,7 +22,7 @@ def _specs():
     return [
         # coll, running statuses, extra filter, task, queue, args-from-doc
         ("models", ["preparing", "training"], {"type": "real", "source": {"$exists": False}}, tasks.train_yolo, "gpu",
-         lambda d: [d["id"], d["project_id"], d["model_arch"], d["epochs"]]),
+         lambda d: [d["id"], d["project_id"], d["model_arch"], d["epochs"], d.get("version_id")]),
         ("videos", ["processing"], {}, tasks.extract_frames, "media", lambda d: [d["id"]]),
         ("batch_jobs", ["processing"], {"type": "auto_label"}, tasks.batch_autolabel, "gpu", lambda d: [d["id"]]),
     ]

@@ -94,6 +94,7 @@ def register(s):
         await db.projects.delete_one({"id": pid})
         await db.images.delete_many({"project_id": pid})
         await db.versions.delete_many({"project_id": pid})
+        await db.version_items.delete_many({"project_id": pid})
         await db.models.delete_many({"project_id": pid})
         await s.purge_project_files(pid)  # image / video / weights files under the project's folder
         return {"ok": True}

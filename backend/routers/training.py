@@ -6,6 +6,7 @@ after all its definitions are in place — avoiding circular import issues.
 """
 import asyncio
 import uuid
+from typing import Optional
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
@@ -25,6 +26,7 @@ def register(s):
         pid: str,
         epochs: int = 0,
         model_arch: str = "yolov8n",
+        version_id: Optional[str] = None,
         current=Depends(get_current_user),
     ):
         await s._require_not_reviewer(pid, current["id"])
@@ -32,7 +34,11 @@ def register(s):
             raise HTTPException(status_code=400, detail=f"model_arch must be one of {', '.join(s.SUPPORTED_ARCHS)}")
         if epochs < 0 or epochs > 200:
             raise HTTPException(status_code=400, detail="epochs must be between 0 (auto) and 200")
-        approved = await db.images.count_documents({"project_id": pid, "review_status": "approved", **s.HAS_LABELS})
+        if version_id:  # train on a frozen version's labels instead of the live ones
+            version = await s._frozen_version(pid, version_id)
+            approved = version.get("image_count", 0)
+        else:
+            approved = await db.images.count_documents({"project_id": pid, "review_status": "approved", **s.HAS_LABELS})
         annotated = approved  # only reviewed-and-approved images are used for training
         total_eligible = approved
         if total_eligible < s.MIN_TRAINING_IMAGES:
@@ -45,6 +51,7 @@ def register(s):
             "model_arch": model_arch, "epochs": effective_epochs,
             "epochs_requested": epochs, "epochs_auto_scaled": epochs == 0,
             "status": "queued", "is_active": False,
+            "version_id": version_id,
             "purpose": "assist",  # drives auto-label only; production deploys go through the pipeline
             "training_image_count": total_eligible,
             "progress": 0, "current_epoch": 0,
@@ -54,7 +61,7 @@ def register(s):
         doc.pop("_id", None)
 
         # Runs on the worker (queue "gpu", one job at a time) so it survives an API restart.
-        await s.enqueue_job(s.job_tasks.train_yolo, [mid, pid, model_arch, effective_epochs], "gpu", db, "models", mid)
+        await s.enqueue_job(s.job_tasks.train_yolo, [mid, pid, model_arch, effective_epochs, version_id], "gpu", db, "models", mid)
         await s._log_activity(pid, current["id"], "training_started", {"model_id": mid, "epochs": effective_epochs, "auto_scaled": epochs == 0})
         return doc
 

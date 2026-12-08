@@ -212,7 +212,7 @@ export default function Versions() {
                     <div>
                       <div className="font-heading font-medium">{v.name}</div>
                       <div className="text-xs text-muted-foreground">
-                        {v.image_count} images · {new Date(v.created_at).toLocaleString()}
+                        {v.image_count} images · {new Date(v.created_at).toLocaleString()} · {v.legacy ? "legacy (labels not frozen)" : "labels frozen"}
                       </div>
                       {v.notes && <div className="text-xs text-muted-foreground mt-1 max-w-lg">{v.notes}</div>}
                     </div>

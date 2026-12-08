@@ -12,6 +12,7 @@ import asyncio
 import tempfile
 import mimetypes
 import shutil
+import copy
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Any
@@ -235,6 +236,8 @@ async def purge_files(paths, still_used_by: Optional[dict] = None):
     paths = {x for x in paths if x}
     if not paths:
         return
+    # A frozen dataset version keeps pointing at its images, so their files must outlive the image records.
+    still_used_by = {**(still_used_by or {}), "version_items": "storage_path"}
     for coll, field in (still_used_by or {}).items():
         paths -= set(await db[coll].distinct(field, {field: {"$in": list(paths)}}))
     for x in paths:
@@ -1415,12 +1418,40 @@ async def team_dashboard(tid: str, current=Depends(get_current_user)):
 # ----------------- Versions & Export ----------------- #
 # Zip export is assembled in memory; refuse (413) beyond this rather than truncating silently.
 MAX_ZIP_EXPORT_IMAGES = int(os.environ.get("MAX_ZIP_EXPORT_IMAGES", "20000"))
+VERSION_ITEM_FIELDS = {"_id": 0, "id": 1, "filename": 1, "storage_path": 1, "annotations": 1, "is_null": 1, "width": 1, "height": 1}
+
+
+def _version_item(version_id: str, pid: str, img: dict) -> dict:
+    """The frozen copy of one image's labels. Image bytes are not copied: storage paths are UUID-keyed and immutable."""
+    return {
+        "version_id": version_id, "project_id": pid, "image_id": img["id"],
+        "filename": img.get("filename") or "", "storage_path": img.get("storage_path"),
+        "annotations": copy.deepcopy(img.get("annotations") or []), "is_null": bool(img.get("is_null")),
+        "width": img.get("width"), "height": img.get("height"),
+    }
+
+
+def _item_as_image(item: dict) -> dict:
+    """Shape a frozen item like an images document so the export/training code paths can consume it unchanged."""
+    return {"id": item["image_id"], "project_id": item["project_id"], "filename": item.get("filename") or "",
+            "storage_path": item.get("storage_path"), "annotations": item.get("annotations") or [],
+            "is_null": item.get("is_null", False), "width": item.get("width"), "height": item.get("height"),
+            "annotated": True}
+
+
 @api_router.post("/projects/{pid}/versions")
 async def create_version(pid: str, payload: VersionCreate, current=Depends(get_current_user)):
-    await _verify_project(pid, current["id"])
-    # Only ids are needed; no cap, so a large imported dataset is never silently truncated.
-    images = await db.images.find({"project_id": pid, **APPROVED, "annotated": True}, {"_id": 0, "id": 1}).sort("id", 1).to_list(None)
+    project = await _verify_project(pid, current["id"])
+    # No cap, so a large imported dataset is never silently truncated.
+    images = await db.images.find({"project_id": pid, **APPROVED, "annotated": True}, VERSION_ITEM_FIELDS).sort("id", 1).to_list(None)
     vid = str(uuid.uuid4())
+    # Items first, the version document last: a half-built version is never visible, and a failure leaves nothing behind.
+    try:
+        for start in range(0, len(images), 1000):
+            await db.version_items.insert_many([_version_item(vid, pid, i) for i in images[start:start + 1000]])
+    except Exception:
+        await db.version_items.delete_many({"version_id": vid})
+        raise
     doc = {
         "id": vid,
         "project_id": pid,
@@ -1428,11 +1459,33 @@ async def create_version(pid: str, payload: VersionCreate, current=Depends(get_c
         "notes": payload.notes or "",
         "image_count": len(images),
         "snapshot_image_ids": [i["id"] for i in images],
+        "classes": list(project.get("classes", [])),       # order = class index
+        "class_colors": dict(project.get("class_colors") or {}),
+        "frozen": True,
+        "schema": 2,
         "created_at": datetime.now(timezone.utc).isoformat(),
     }
-    await db.versions.insert_one(doc)
+    try:
+        await db.versions.insert_one(doc)
+    except Exception:
+        await db.version_items.delete_many({"version_id": vid})
+        raise
     doc.pop("_id", None)
     return doc
+
+
+async def _frozen_version(pid: str, version_id: str) -> dict:
+    v = await db.versions.find_one({"id": version_id, "project_id": pid}, {"_id": 0})
+    if not v:
+        raise HTTPException(status_code=404, detail="Version not found")
+    if not v.get("frozen"):
+        raise HTTPException(status_code=400, detail="This version was created before annotations were frozen, so it has no frozen labels. Create a new version.")
+    return v
+
+
+async def _version_images(version: dict) -> list:
+    items = await db.version_items.find({"version_id": version["id"]}, {"_id": 0}).sort("image_id", 1).to_list(None)
+    return [_item_as_image(i) for i in items]
 
 
 @api_router.get("/projects/{pid}/versions")
@@ -1440,7 +1493,29 @@ async def list_versions(pid: str, current=Depends(get_current_user)):
     await _verify_project(pid, current["id"])
     versions = await db.versions.find({"project_id": pid}, {"_id": 0}).to_list(500)
     versions.sort(key=lambda x: x.get("created_at", ""), reverse=True)
+    for v in versions:
+        v["legacy"] = not v.get("frozen")
     return versions
+
+
+@api_router.get("/projects/{pid}/versions/{vid}")
+async def get_version(pid: str, vid: str, current=Depends(get_current_user)):
+    await _verify_project(pid, current["id"])
+    v = await db.versions.find_one({"id": vid, "project_id": pid}, {"_id": 0})
+    if not v:
+        raise HTTPException(status_code=404, detail="Version not found")
+    v["legacy"] = not v.get("frozen")
+    return v
+
+
+@api_router.get("/projects/{pid}/versions/{vid}/items")
+async def get_version_items(pid: str, vid: str, skip: int = 0, limit: int = 100, current=Depends(get_current_user)):
+    """The frozen annotations of a version, paged."""
+    await _verify_project(pid, current["id"])
+    v = await _frozen_version(pid, vid)
+    limit = max(1, min(limit, 500))
+    items = await db.version_items.find({"version_id": vid}, {"_id": 0}).sort("image_id", 1).skip(max(0, skip)).limit(limit).to_list(limit)
+    return {"version_id": vid, "total": v.get("image_count", 0), "classes": v.get("classes", []), "items": items}
 
 
 class ExportRequest(BaseModel):
@@ -1451,6 +1526,7 @@ class ExportRequest(BaseModel):
     total_parts: Optional[int] = None
     id_offset: int = 0    # COCO: first image id of this part
     ann_offset: int = 0   # COCO: annotations already used by earlier parts
+    version_id: Optional[str] = None  # export the frozen annotations of this version instead of the live ones
 
 
 @api_router.get("/projects/{pid}/export")
@@ -1460,9 +1536,10 @@ async def export_dataset(
     train_pct: float = 0.7,
     valid_pct: float = 0.2,
     test_pct: float = 0.1,
+    version_id: Optional[str] = None,
     current=Depends(get_current_user),
 ):
-    return await _export_dataset(pid, format, train_pct, valid_pct, test_pct, None, current)
+    return await _export_dataset(pid, format, train_pct, valid_pct, test_pct, None, current, None, version_id)
 
 
 @api_router.post("/projects/{pid}/export")
@@ -1473,15 +1550,23 @@ async def export_selected_dataset(pid: str, payload: ExportRequest, current=Depe
     if payload.format == "split":
         raise HTTPException(status_code=400, detail="split export always covers the whole project")
     batch = (payload.part, payload.total_parts, payload.id_offset, payload.ann_offset) if (payload.total_parts or 0) > 1 else None
-    return await _export_dataset(pid, payload.format, 0.7, 0.2, 0.1, payload.image_ids, current, batch)
+    return await _export_dataset(pid, payload.format, 0.7, 0.2, 0.1, payload.image_ids, current, batch, payload.version_id)
 
 
-async def _export_dataset(pid, format, train_pct, valid_pct, test_pct, image_ids, current, batch=None):
+async def _export_dataset(pid, format, train_pct, valid_pct, test_pct, image_ids, current, batch=None, version_id=None):
     project = await _verify_project(pid, current["id"])
-    export_filter = {"project_id": pid, **APPROVED, "annotated": True}
-    if image_ids is not None:
-        export_filter["id"] = {"$in": list(image_ids)}
-    matching = await db.images.count_documents(export_filter)
+    version = await _frozen_version(pid, version_id) if version_id else None
+    if version:
+        images = await _version_images(version)
+        if image_ids is not None:
+            wanted = set(image_ids)
+            images = [i for i in images if i["id"] in wanted]
+        matching = len(images)
+    else:
+        export_filter = {"project_id": pid, **APPROVED, "annotated": True}
+        if image_ids is not None:
+            export_filter["id"] = {"$in": list(image_ids)}
+        matching = await db.images.count_documents(export_filter)
     if matching > MAX_ZIP_EXPORT_IMAGES:
         # The zip is built in memory, so refuse loudly instead of silently dropping images.
         raise HTTPException(
@@ -1489,8 +1574,9 @@ async def _export_dataset(pid, format, train_pct, valid_pct, test_pct, image_ids
             detail=f"{matching} approved images is too many for a single zip export "
                    f"(limit {MAX_ZIP_EXPORT_IMAGES}). Use the Deploy pipeline to push the dataset to a server instead.",
         )
-    images = await db.images.find(export_filter, {"_id": 0}).sort("id", 1).to_list(None)
-    classes = project.get("classes", [])
+    if not version:
+        images = await db.images.find(export_filter, {"_id": 0}).sort("id", 1).to_list(None)
+    classes = version["classes"] if version else project.get("classes", [])
     label_to_idx = {c: i for i, c in enumerate(classes)}
     skipped_unknown = 0  # boxes whose label is not in project.classes: skipped, never mapped to class 0
 
@@ -1673,7 +1759,7 @@ async def _export_dataset(pid, format, train_pct, valid_pct, test_pct, image_ids
         elif format == "split":
             if abs(train_pct + valid_pct + test_pct - 1.0) > 1e-6:
                 raise HTTPException(status_code=400, detail="train_pct + valid_pct + test_pct must sum to 1.0")
-            local_tmp_dir, _test_image_ids = await _build_split_dataset_dir(pid, project, train_pct, valid_pct, test_pct)
+            local_tmp_dir, _test_image_ids = await _build_split_dataset_dir(pid, project, train_pct, valid_pct, test_pct, version)
             try:
                 for root, _dirs, files in os.walk(local_tmp_dir):
                     for fname in files:
@@ -1689,7 +1775,7 @@ async def _export_dataset(pid, format, train_pct, valid_pct, test_pct, image_ids
     if skipped_unknown:
         logger.warning(f"Export of project {pid}: skipped {skipped_unknown} box(es) with labels not in project.classes")
     buf.seek(0)
-    if images:
+    if images and not version:
         # Record what was exported so the UI can offer "not yet exported". The zip is already built, so a failed
         # part never marks its images.
         now = datetime.now(timezone.utc).isoformat()
@@ -1745,7 +1831,7 @@ def _yolo_label_line(a: dict, cls_to_idx: dict) -> Optional[str]:
 
 
 async def _build_split_dataset_dir(pid: str, project: dict, train_pct: float = 0.7,
-                                    valid_pct: float = 0.2, test_pct: float = 0.1):
+                                    valid_pct: float = 0.2, test_pct: float = 0.1, version: Optional[dict] = None):
     """Writes a real train/valid/test split directory to a temp dir (unlike
     export_dataset's in-memory ZIP) and returns (local_tmp_dir,
     test_image_ids). Layout is {tmp_root}/{split}/{images,labels}/ - split
@@ -1755,8 +1841,12 @@ async def _build_split_dataset_dir(pid: str, project: dict, train_pct: float = 0
     format (manual download) and, from M4 onward, the pipeline's own
     uploading_data stage (SCP'd directly, no ZIP involved)."""
     # Written to a temp dir on disk, so there is no cap here (it used to silently drop everything past 2000).
-    images = await db.images.find({"project_id": pid, **APPROVED, "annotated": True}, {"_id": 0}).sort("id", 1).to_list(None)
-    classes = project.get("classes", [])
+    if version:  # frozen version: its own labels and class order, not the live ones
+        images = await _version_images(version)
+        classes = version.get("classes", [])
+    else:
+        images = await db.images.find({"project_id": pid, **APPROVED, "annotated": True}, {"_id": 0}).sort("id", 1).to_list(None)
+        classes = project.get("classes", [])
     cls_to_idx = {c: i for i, c in enumerate(classes)}
 
     tmp_root = tempfile.mkdtemp(prefix=f"split_export_{pid}_")
@@ -1893,7 +1983,7 @@ SUPPORTED_ARCHS = [
 ]
 
 
-def _train_yolo_sync(job_id: str, project_id: str, model_arch: str, epochs: int):
+def _train_yolo_sync(job_id: str, project_id: str, model_arch: str, epochs: int, version_id: Optional[str] = None):
     """Blocking YOLOv8 training in a thread."""
     from pymongo import MongoClient
     from ultralytics import YOLO
@@ -1913,17 +2003,28 @@ def _train_yolo_sync(job_id: str, project_id: str, model_arch: str, epochs: int)
 
         # Fetch project
         project = sync_db.projects.find_one({"id": project_id})
-        classes = project.get("classes", [])
+        if version_id:
+            # Train on the frozen labels and class order of the version, whatever has been edited since.
+            version = sync_db.versions.find_one({"id": version_id, "project_id": project_id})
+            if not version or not version.get("frozen"):
+                raise Exception("Version not found or has no frozen annotations")
+            classes = version.get("classes", [])
+        else:
+            classes = project.get("classes", [])
         cls_to_idx = {c: i for i, c in enumerate(classes)}
         if not classes:
             raise Exception("Project has no classes")
 
         # Pull approved images with bbox annotations
-        docs = list(sync_db.images.find({
-            "project_id": project_id,
-            "review_status": "approved",
-            **HAS_LABELS,
-        }))
+        if version_id:
+            docs = [_item_as_image(i) for i in sync_db.version_items.find({"version_id": version_id}, {"_id": 0})
+                    if i.get("annotations") or i.get("is_null")]
+        else:
+            docs = list(sync_db.images.find({
+                "project_id": project_id,
+                "review_status": "approved",
+                **HAS_LABELS,
+            }))
         if len(docs) < MIN_TRAINING_IMAGES:
             raise Exception(f"Need at least {MIN_TRAINING_IMAGES} approved images (have {len(docs)})")
 
@@ -2422,6 +2523,9 @@ async def startup():
         await db.batch_jobs.create_index([("status", 1)])
         await db.videos.create_index([("status", 1)])
         await db.versions.create_index([("project_id", 1)])
+        await db.version_items.create_index([("version_id", 1), ("image_id", 1)], unique=True)
+        await db.version_items.create_index([("project_id", 1)])
+        await db.version_items.create_index([("storage_path", 1)])
         await db.comments.create_index([("id", 1)])
         logger.info("MongoDB indexes ensured")
     except Exception as e:

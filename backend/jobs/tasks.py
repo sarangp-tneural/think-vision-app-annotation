@@ -28,7 +28,7 @@ TRAIN_ACTIVE = ("queued", "preparing", "training")
 
 
 @celery.task(name="jobs.train_yolo")
-def train_yolo(model_id: str, project_id: str, model_arch: str, epochs: int):
+def train_yolo(model_id: str, project_id: str, model_arch: str, epochs: int, version_id=None):
     client, db = open_sync_db()
     try:
         m = db.models.find_one({"id": model_id}, {"status": 1, "cancel_requested": 1})
@@ -40,7 +40,7 @@ def train_yolo(model_id: str, project_id: str, model_arch: str, epochs: int):
     finally:
         client.close()
     s = _server()
-    s._train_yolo_sync(model_id, project_id, model_arch, epochs)
+    s._train_yolo_sync(model_id, project_id, model_arch, epochs, version_id)
 
 
 @celery.task(name="jobs.extract_frames")
