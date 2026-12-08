@@ -54,6 +54,11 @@ def register(s):
             raise HTTPException(status_code=400, detail="Invalid credentials")
         return {"token": s.create_token(user["id"]), "user": {"id": user["id"], "email": user["email"], "name": user["name"], "role": "manager"}}
 
+    @router.get("/auth/media-token")
+    async def auth_media_token(current=Depends(get_current_user)):
+        """A short-lived token for file URLs (<img src>), so the login token never appears in a URL."""
+        return {"token": s.create_media_token(current["id"]), "expires_in": s.MEDIA_TOKEN_TTL_MINUTES * 60}
+
     @router.get("/auth/me")
     async def auth_me(current=Depends(get_current_user)):
         return {"id": current["id"], "email": current["email"], "name": current["name"], "role": current.get("role", "user"), "avatar_path": current.get("avatar_path")}

@@ -119,24 +119,9 @@ http://localhost:4321
 
 ---
 
-## 4. Demo Login
+## 4. First Login
 
-A demo admin account is already registered.
-
-| Field | Value |
-|---|---|
-| Email | `admin@tneuralai.com` |
-| Password | `tneural123` |
-
-manager username:mnager
-passsword:Tv-QnwTWfLG6Itr
-  
-
-The account already contains one seeded project:
-
-```text
-Seed Project
-```
+No account is shipped with the repo. Open the app, register an account (the email domain may be restricted by `ALLOWED_EMAIL_DOMAIN`), then set your own password on the profile page. Never write real credentials in this file or anywhere else in the repo.
 
 ---
 

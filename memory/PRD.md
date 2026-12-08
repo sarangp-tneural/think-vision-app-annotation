@@ -4,7 +4,7 @@
 ### 2026-02 — Iteration 14
 - **Rebrand VisionForge → ThinkVision**: navbar wordmark, auth page, landing footer, browser title, email templates, FastAPI title, `/api/` root response. New `BRAND_NAME` env var (default "ThinkVision"). Storage-path key `APP_NAME` kept as `"visionforge"` to preserve existing image URLs — invisible to users.
 - **Domain restriction**: new `ALLOWED_EMAIL_DOMAIN` env var (currently `tneuralai.com`). Enforced in `auth/register`, `auth/login`, and `teams/{tid}/invite`. Empty value = open registration. Auth page fetches the domain from `/api/system/versions` and shows a hint under the email field. Existing users at other domains (e.g. `demo@vf.io`) are locked out until the env is cleared.
-- **New demo account**: `admin@tneuralai.com / tneural123` — recorded in `/app/memory/test_credentials.md`.
+- **Demo account**: removed from the repo; create your own account (credentials are never stored in the repo).
 - Regression: pytest 26/26 pass (test emails switched to `@tneuralai.com`).
 
 ### 2026-02 — Iteration 13

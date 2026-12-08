@@ -45,16 +45,36 @@ export const updateUser = (patch) => {
 export const clearAuth = () => {
   localStorage.removeItem("vf_token");
   localStorage.removeItem("vf_user");
+  mediaToken = null;
 };
 
-// Build authenticated file URL (uses ?auth=token because <img> can't send headers)
-export const fileUrl = (storagePath) => {
-  const token = getToken();
-  return `${API}/files/${storagePath}?auth=${encodeURIComponent(token || "")}`;
+// <img>/<video> can't send an Authorization header, so file URLs carry a short-lived "media token" (?mt=) instead of
+// the login token. It only works on the file endpoints and expires in an hour, so a URL that ends up in a log,
+// browser history or Referer header is not a usable login.
+let mediaToken = null;
+let mediaRefreshTimer = null;
+const MEDIA_REFRESH_MS = 45 * 60 * 1000;
+
+export const refreshMediaToken = async () => {
+  if (!getToken()) { mediaToken = null; return null; }
+  const { data } = await api.get("/auth/media-token");
+  mediaToken = data.token;
+  clearTimeout(mediaRefreshTimer);
+  mediaRefreshTimer = setTimeout(() => refreshMediaToken().catch(() => {}), MEDIA_REFRESH_MS);
+  return mediaToken;
 };
+
+// Resolves once file URLs can be built (used by the route guard before it renders pages that show images).
+export const ensureMediaToken = () => (mediaToken ? Promise.resolve(mediaToken) : refreshMediaToken());
+
+// Build authenticated file URL (uses the media token in ?mt= because <img> can't send headers)
+export const fileUrl = (storagePath) => `${API}/files/${storagePath}?mt=${encodeURIComponent(mediaToken || "")}`;
+
+// Test-video URL for a pipeline run (same media-token scheme).
+export const testVideoUrl = (rid, testId) => `${API}/pipeline/runs/${rid}/test-video/${testId}?mt=${encodeURIComponent(mediaToken || "")}`;
 
 // Avatar image URL for a user object ({id, avatar_path, avatar_v}); null when they have none.
 export const avatarUrl = (user) => {
   if (!user?.avatar_path) return null;
-  return `${API}/users/${user.id}/avatar?auth=${encodeURIComponent(getToken() || "")}&v=${user.avatar_v || 0}`;
+  return `${API}/users/${user.id}/avatar?mt=${encodeURIComponent(mediaToken || "")}&v=${user.avatar_v || 0}`;
 };

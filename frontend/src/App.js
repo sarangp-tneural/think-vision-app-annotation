@@ -22,17 +22,33 @@ import ManagerPersonDetail from "@/pages/manager/PersonDetail";
 import ManagerProjects from "@/pages/manager/Projects";
 import ManagerProjectDetail from "@/pages/manager/ProjectDetail";
 import ManagerWorkLog from "@/pages/manager/WorkLog";
-import { getToken, getUser } from "@/lib/api";
+import { useEffect, useState } from "react";
+import { getToken, getUser, ensureMediaToken } from "@/lib/api";
+
+// Pages show images through ?mt= URLs, so wait for the media token before rendering them.
+const useMediaReady = () => {
+  const [ready, setReady] = useState(false);
+  useEffect(() => {
+    let live = true;
+    ensureMediaToken().catch(() => {}).finally(() => { if (live) setReady(true); });
+    return () => { live = false; };
+  }, []);
+  return ready;
+};
 
 const Protected = ({ children }) => {
+  const ready = useMediaReady();
   if (!getToken()) return <Navigate to="/auth" replace />;
+  if (!ready) return null;
   return children;
 };
 
 // Server enforces the role on every /manager API call; this only keeps the UI tidy.
 const ManagerProtected = ({ children }) => {
+  const ready = useMediaReady();
   if (!getToken()) return <Navigate to="/auth" replace />;
   if (getUser()?.role !== "manager") return <Navigate to="/dashboard" replace />;
+  if (!ready) return null;
   return children;
 };
 

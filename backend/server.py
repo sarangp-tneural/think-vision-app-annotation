@@ -405,20 +405,21 @@ def create_token(user_id: str) -> str:
     payload = {"sub": user_id, "iat": int(now.timestamp()), "exp": now + timedelta(days=7)}
     return pyjwt.encode(payload, JWT_SECRET, algorithm="HS256")
 
-async def get_current_user(authorization: Optional[str] = Header(None), auth: Optional[str] = Query(None)):
-    token = None
-    if authorization and authorization.startswith("Bearer "):
-        token = authorization.split(" ", 1)[1]
-    elif auth:
-        token = auth
-    if not token:
-        raise HTTPException(status_code=401, detail="Missing token")
-    try:
-        payload = pyjwt.decode(token, JWT_SECRET, algorithms=["HS256"])
-        user_id = payload["sub"]
-    except Exception:
-        raise HTTPException(status_code=401, detail="Invalid token")
-    user = await db.users.find_one({"id": user_id})
+MEDIA_TOKEN_TTL_MINUTES = 60
+# Only until open browser tabs have reloaded after the deploy; see get_media_user.
+ALLOW_LEGACY_AUTH_QUERY = os.environ.get("ALLOW_LEGACY_AUTH_QUERY") == "1"
+
+
+def create_media_token(user_id: str) -> str:
+    """Short-lived token for <img>/<video> URLs, which can't send a header. aud="media" means it is rejected by
+    every endpoint except the file ones (get_current_user refuses any token that carries an audience)."""
+    now = datetime.now(timezone.utc)
+    payload = {"sub": user_id, "iat": int(now.timestamp()), "exp": now + timedelta(minutes=MEDIA_TOKEN_TTL_MINUTES), "aud": "media"}
+    return pyjwt.encode(payload, JWT_SECRET, algorithm="HS256")
+
+
+async def _user_for_payload(payload: dict) -> dict:
+    user = await db.users.find_one({"id": payload.get("sub")})
     if not user:
         raise HTTPException(status_code=401, detail="User not found")
     # A password change signs out every session whose token was issued before it.
@@ -430,6 +431,44 @@ async def get_current_user(authorization: Optional[str] = Header(None), auth: Op
     except Exception:
         pass
     return user
+
+
+def _bearer(authorization: Optional[str]) -> Optional[str]:
+    return authorization.split(" ", 1)[1] if authorization and authorization.startswith("Bearer ") else None
+
+
+async def get_current_user(authorization: Optional[str] = Header(None)):
+    token = _bearer(authorization)
+    if not token:
+        raise HTTPException(status_code=401, detail="Missing token")
+    try:
+        payload = pyjwt.decode(token, JWT_SECRET, algorithms=["HS256"])  # a media token (has aud) fails here
+        payload["sub"]
+    except Exception:
+        raise HTTPException(status_code=401, detail="Invalid token")
+    return await _user_for_payload(payload)
+
+
+async def get_media_user(authorization: Optional[str] = Header(None), mt: Optional[str] = Query(None),
+                         auth: Optional[str] = Query(None)):
+    """For the file endpoints only (images, avatars, test videos): the normal Bearer header, or `?mt=` with a
+    short-lived media token. `?auth=` (the full login token in a URL) is refused unless ALLOW_LEGACY_AUTH_QUERY=1."""
+    token = _bearer(authorization)
+    try:
+        if token:
+            payload = pyjwt.decode(token, JWT_SECRET, algorithms=["HS256"])
+        elif mt:
+            payload = pyjwt.decode(mt, JWT_SECRET, algorithms=["HS256"], audience="media")
+        elif auth and ALLOW_LEGACY_AUTH_QUERY:
+            payload = pyjwt.decode(auth, JWT_SECRET, algorithms=["HS256"])
+        else:
+            raise HTTPException(status_code=401, detail="Missing token")
+        payload["sub"]
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=401, detail="Invalid token")
+    return await _user_for_payload(payload)
 
 
 async def require_manager(user=Depends(get_current_user)):
@@ -2476,11 +2515,27 @@ api_router.include_router(_profile_router.router)
 
 app.include_router(api_router)
 
+DEV_CORS_ORIGINS = ["http://localhost:3000", "http://127.0.0.1:3000"]
+
+
+def parse_cors_origins(raw, app_env: str = "") -> list:
+    """Allowed browser origins from CORS_ORIGINS (comma separated). Unset means local dev only, never '*'.
+    '*' is refused when APP_ENV=production."""
+    origins = [o.strip().rstrip("/") for o in (raw or "").split(",") if o.strip()]
+    if not origins:
+        return list(DEV_CORS_ORIGINS)
+    if "*" in origins:
+        if app_env.lower() == "production":
+            raise RuntimeError("CORS_ORIGINS must list explicit origins in production; '*' is not allowed")
+        logger.warning("CORS_ORIGINS contains '*': any website can call this API from a browser. List explicit origins.")
+    return origins
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_credentials=True,
-    allow_origins=os.environ.get("CORS_ORIGINS", "*").split(","),
-    allow_methods=["*"],
+    allow_credentials=False,  # auth is a Bearer header, not a cookie
+    allow_origins=parse_cors_origins(os.environ.get("CORS_ORIGINS"), os.environ.get("APP_ENV", "")),
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
     expose_headers=["Content-Disposition", "X-Skipped-Unknown-Labels", "X-Skipped-Not-Approved", "X-Total-Count", "X-Annotation-Count", "X-Exported-Count"],
 )

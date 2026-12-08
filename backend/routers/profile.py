@@ -95,8 +95,8 @@ def register(s):
         return _public({**current, "avatar_path": None})
 
     @router.get("/users/{user_id}/avatar")
-    async def get_avatar(user_id: str, current=Depends(get_current_user)):
-        """Any signed-in user can see another's avatar (shown next to names). `?auth=` works for <img> tags."""
+    async def get_avatar(user_id: str, current=Depends(s.get_media_user)):
+        """Any signed-in user can see another's avatar (shown next to names). `?mt=` (media token) works for <img> tags."""
         u = await db.users.find_one({"id": user_id}, {"avatar_path": 1})
         if not u or not u.get("avatar_path"):
             raise HTTPException(status_code=404, detail="No avatar")

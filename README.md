@@ -73,7 +73,8 @@ MONGO_URL=mongodb://localhost:27017
 DB_NAME=thinkvision
 JWT_SECRET=change-me
 EMERGENT_LLM_KEY=your-emergent-key
-CORS_ORIGINS=*
+CORS_ORIGINS=https://your-domain.example   # comma-separated list of every frontend origin; never "*" in production. Unset = localhost:3000 only
+APP_ENV=production                        # optional: refuses to start if CORS_ORIGINS contains "*"
 
 # Optional
 BRAND_NAME=ThinkVision
@@ -93,6 +94,13 @@ uvicorn server:app --reload --host 0.0.0.0 --port 8000
 ```
 
 The API is served under `/api`, and interactive docs are at http://localhost:8000/docs.
+
+### Security notes
+
+- **CORS:** set `CORS_ORIGINS` to the exact frontend origin(s) before restarting the API. Unset means `localhost:3000` only, and `*` is refused when `APP_ENV=production`.
+- **File URLs:** images, avatars and pipeline test videos load with a short-lived `?mt=` media token (1 hour, files only), not the login token. `?auth=` is no longer accepted. For one release after deploying you can set `ALLOW_LEGACY_AUTH_QUERY=1` so tabs opened before the deploy keep working, then remove it.
+- **Logs:** in nginx, use a `log_format` without `$args` (or `$request_uri`) for `/api/files/` so URLs with tokens are not written to access logs.
+- **Credentials:** never commit passwords. Rotate any account whose credentials were ever in the repo or its git history.
 
 ### Job workers (Redis + Celery)
 

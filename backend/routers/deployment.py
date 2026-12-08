@@ -708,7 +708,7 @@ def register(s):
         return await db.pipeline_runs.find_one({"id": rid}, {"_id": 0})
 
     @router.get("/pipeline/runs/{rid}/test-video/{test_id}")
-    async def get_test_video(rid: str, test_id: str, request: Request, current=Depends(get_current_user)):
+    async def get_test_video(rid: str, test_id: str, request: Request, current=Depends(s.get_media_user)):
         run = await db.pipeline_runs.find_one({"id": rid})
         if not run:
             raise HTTPException(status_code=404, detail="Not found")

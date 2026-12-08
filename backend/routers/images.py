@@ -489,7 +489,7 @@ def register(s):
         return img
 
     @router.get("/files/{path:path}")
-    async def download_file(path: str, current=Depends(get_current_user)):
+    async def download_file(path: str, current=Depends(s.get_media_user)):
         img = await db.images.find_one({"storage_path": path})
         if not img:
             raise HTTPException(status_code=404, detail="Not found")

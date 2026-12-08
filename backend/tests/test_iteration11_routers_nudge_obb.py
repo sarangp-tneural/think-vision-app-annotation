@@ -21,8 +21,10 @@ BASE_URL = os.environ["REACT_APP_BACKEND_URL"].rstrip("/") + "/api"
 MONGO_URL = os.environ["MONGO_URL"]
 DB_NAME = os.environ["DB_NAME"]
 
-DEMO_EMAIL = os.environ.get("TEST_DEMO_EMAIL", "admin@tneuralai.com")
-DEMO_PASSWORD = os.environ.get("TEST_DEMO_PASSWORD", "tneural123")
+DEMO_EMAIL = os.environ.get("TEST_DEMO_EMAIL")
+DEMO_PASSWORD = os.environ.get("TEST_DEMO_PASSWORD")
+if not (DEMO_EMAIL and DEMO_PASSWORD):
+    pytest.skip("set TEST_DEMO_EMAIL and TEST_DEMO_PASSWORD to run this live-backend test", allow_module_level=True)
 
 
 @pytest.fixture(scope="module")

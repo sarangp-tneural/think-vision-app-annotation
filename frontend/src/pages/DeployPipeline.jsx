@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, API, getToken } from "@/lib/api";
+import { api, testVideoUrl } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
@@ -328,9 +328,6 @@ export default function DeployPipeline({ pid, project }) {
       setSubmitting(false);
     }
   };
-
-  const testVideoUrl = (rid, testId) =>
-    `${API}/pipeline/runs/${rid}/test-video/${testId}?auth=${encodeURIComponent(getToken() || "")}`;
 
   const renderTestVideos = (run) => (run.video_tests || []).length > 0 && (
     <div className="space-y-4">
