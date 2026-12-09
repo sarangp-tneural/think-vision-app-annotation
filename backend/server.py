@@ -1837,36 +1837,40 @@ async def _export_dataset(pid, format, train_pct, valid_pct, test_pct, image_ids
     )
 
 
-def _yolo_label_line(a: dict, cls_to_idx: dict) -> Optional[str]:
-    """Annotation -> one YOLO detection line ("cls cx cy w h"), or None to
-    skip. Deliberately mirrors _train_yolo_sync's conversion (skip unknown
-    labels, skip degenerate zero/negative-size boxes) rather than
-    export_dataset's own _bbox_of/_ann_type closures (which lack both
-    guards) - this feeds a plain-detection remote training run, so it always
-    reduces to an axis-aligned box (no OBB, no YOLO-seg polygon lines), same
-    as _train_yolo_sync's own output. Neither existing implementation is
-    touched; this is a new, independent helper."""
+def _yolo_box_for(a: dict, cls_to_idx: dict):
+    """Annotation -> (YOLO detection line or None, outcome). Training is detection-only, so polygons and ellipses
+    are reduced to their bounding box ("reduced"); polylines, points, degenerate boxes and unknown labels are
+    dropped ("skipped"); plain boxes are "box" (rotation, if any, is ignored)."""
     label = a.get("label")
     if label not in cls_to_idx:
-        return None
+        return None, "skipped"
     idx = cls_to_idx[label]
     t = a.get("type", "bbox")
+    outcome = "box"
     if t == "polygon" and a.get("points"):
         pts = a["points"]
         xs = [p[0] for p in pts]
         ys = [p[1] for p in pts]
         x, y = min(xs), min(ys)
         w, h = max(xs) - x, max(ys) - y
+        outcome = "reduced"
     elif t == "ellipse":
         cx0, cy0 = a.get("x", 0), a.get("y", 0)
         rx, ry = a.get("rx", 0), a.get("ry", 0)
         x, y, w, h = cx0 - rx, cy0 - ry, 2 * rx, 2 * ry
-    else:  # bbox / polyline fallback (rotation, if any, is ignored)
+        outcome = "reduced"
+    else:  # bbox; polylines and points have no usable w/h here and are skipped below
         x, y, w, h = a.get("x", 0), a.get("y", 0), a.get("w", 0), a.get("h", 0)
     if w <= 0 or h <= 0:
-        return None
+        return None, "skipped"
     cx, cy = x + w / 2, y + h / 2
-    return f"{idx} {cx:.6f} {cy:.6f} {w:.6f} {h:.6f}"
+    return f"{idx} {cx:.6f} {cy:.6f} {w:.6f} {h:.6f}", outcome
+
+
+def _yolo_label_line(a: dict, cls_to_idx: dict) -> Optional[str]:
+    """Annotation -> one YOLO detection line ("cls cx cy w h"), or None to skip. Feeds the split dataset used by
+    remote/pipeline training, so it is detection-only like local training (see _yolo_box_for)."""
+    return _yolo_box_for(a, cls_to_idx)[0]
 
 
 async def _build_split_dataset_dir(pid: str, project: dict, train_pct: float = 0.7,
@@ -2069,7 +2073,8 @@ def _train_yolo_sync(job_id: str, project_id: str, model_arch: str, epochs: int,
 
         sync_db.models.update_one({"id": job_id}, {"$set": {"status": "preparing", "training_image_count": len(docs)}})
 
-        # Write dataset (80/20 train/val split)
+        # Write dataset (80/20 train/val split). Training is detection-only: see _yolo_box_for.
+        ann_summary = {"box": 0, "reduced": 0, "skipped": 0}
         random.shuffle(docs)
         split = max(1, int(len(docs) * 0.8))
         for i, img in enumerate(docs):
@@ -2085,26 +2090,10 @@ def _train_yolo_sync(job_id: str, project_id: str, model_arch: str, epochs: int,
                 pim.save(os.path.join(sub_img_dir, f"{base}.jpg"), "JPEG", quality=90)
                 lines = []
                 for a in img.get("annotations", []):
-                    t = a.get("type", "bbox")
-                    label = a.get("label")
-                    if label not in cls_to_idx:
-                        continue
-                    idx = cls_to_idx[label]
-                    if t == "polygon" and a.get("points"):
-                        pts = a["points"]
-                        xs = [p[0] for p in pts]; ys = [p[1] for p in pts]
-                        x = min(xs); y = min(ys); w = max(xs) - x; h = max(ys) - y
-                    elif t == "ellipse":
-                        cx, cy = a.get("x", 0), a.get("y", 0)
-                        rx, ry = a.get("rx", 0), a.get("ry", 0)
-                        x = cx - rx; y = cy - ry; w = 2 * rx; h = 2 * ry
-                    else:  # bbox / polyline fallback
-                        x = a.get("x", 0); y = a.get("y", 0)
-                        w = a.get("w", 0); h = a.get("h", 0)
-                    if w <= 0 or h <= 0:
-                        continue
-                    cx = x + w / 2; cy = y + h / 2
-                    lines.append(f"{idx} {cx:.6f} {cy:.6f} {w:.6f} {h:.6f}")
+                    line, outcome = _yolo_box_for(a, cls_to_idx)
+                    ann_summary[outcome] += 1
+                    if line:
+                        lines.append(line)
                 with open(os.path.join(sub_lbl_dir, f"{base}.txt"), "w") as f:
                     f.write("\n".join(lines))
             except Exception as ie:
@@ -2115,7 +2104,7 @@ def _train_yolo_sync(job_id: str, project_id: str, model_arch: str, epochs: int,
         with open(yaml_path, "w") as f:
             f.write(f"path: {tmp_root}\ntrain: images/train\nval: images/val\nnc: {len(classes)}\nnames: {classes}\n")
 
-        sync_db.models.update_one({"id": job_id}, {"$set": {"status": "training"}})
+        sync_db.models.update_one({"id": job_id}, {"$set": {"status": "training", "annotation_summary": ann_summary}})
 
         # Cooperative-cancellation callback (also update progress)
         cancel_state = {"cancelled": False}

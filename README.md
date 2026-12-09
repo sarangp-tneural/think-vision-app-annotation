@@ -4,7 +4,7 @@ A Roboflow-style computer vision platform: upload images and video, annotate dat
 
 ## Features
 
-- **Annotation**: bounding boxes (including rotated), polygons, polylines, points and ellipses, with zoom/pan, undo and auto-save
+- **Annotation**: bounding boxes (including rotated), polygons, polylines, points and ellipses, with zoom/pan, undo and auto-save. Training is detection-only: polygons and ellipses are reduced to their bounding box, polylines and points are not used. Exports keep the full shapes
 - **Auto-labeling**: Gemini 2.5 Flash, or your own trained YOLO model, with confidence thresholds and a Gemini fallback
 - **Training**: real YOLOv8 (n/s/m/l) training on approved annotations, plus an active-learning queue that surfaces uncertain images
 - **Video**: upload a video and extract frames by frame count or by seconds

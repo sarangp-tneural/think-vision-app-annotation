@@ -30,13 +30,14 @@ const COLORS = [
   "#FB7185", "#38BDF8", "#C084FC", "#FFFFFF", "#9CA3AF", "#B45309", "#7C2D12",
 ];
 
+// `note`: how training treats the shape (training is detection-only; exports keep the full shape).
 const TOOLS = [
   { id: "select", label: "Select", icon: MousePointer2, key: "V" },
   { id: "bbox", label: "Box", icon: Square, key: "B" },
-  { id: "polygon", label: "Polygon", icon: Hexagon, key: "P" },
-  { id: "polyline", label: "Line", icon: Slash, key: "L" },
-  { id: "point", label: "Point", icon: Dot, key: "O" },
-  { id: "ellipse", label: "Ellipse", icon: CircleIcon, key: "E" },
+  { id: "polygon", label: "Polygon", icon: Hexagon, key: "P", note: "Training uses the bounding box of this shape" },
+  { id: "polyline", label: "Line", icon: Slash, key: "L", note: "Not used for training" },
+  { id: "point", label: "Point", icon: Dot, key: "O", note: "Not used for training" },
+  { id: "ellipse", label: "Ellipse", icon: CircleIcon, key: "E", note: "Training uses the bounding box of this shape" },
 ];
 
 export default function Annotator() {
@@ -874,7 +875,7 @@ export default function Annotator() {
                   <button
                     key={t.id}
                     onClick={() => { setActiveTool(t.id); cancelDrawing(); }}
-                    title={`${t.label} (${t.key})`}
+                    title={`${t.label} (${t.key})${t.note ? ` · ${t.note}` : ""}`}
                     className={`h-8 w-8 flex items-center justify-center border transition-colors ${on ? "border-primary bg-[#1C1C1C] text-primary" : "border-[#27272A] text-muted-foreground hover:text-primary hover:bg-[#1C1C1C]"}`}
                     data-testid={`tool-${t.id}-btn`}
                   >

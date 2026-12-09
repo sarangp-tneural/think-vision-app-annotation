@@ -369,7 +369,7 @@ export default function ModelDeploy() {
                 </div>
               </div>
               <div className="mt-3 text-[10px] text-muted-foreground" data-testid="training-plan-hint">
-                Requires ≥ 30 approved/annotated images with bounding boxes.
+                Requires ≥ 30 approved/annotated images. Training is object detection: polygons and ellipses are reduced to their bounding box, polylines and points are not used. Exports keep the full shapes.
                 {trainingPlan && trainingPlan.ready && (
                   <> Plan: <span className="text-primary">{trainingPlan.eligible_images} images · {realEpochs === 0 ? trainingPlan.recommended_epochs : realEpochs} epochs</span> · est. ~{Math.max(1, Math.round((trainingPlan.eligible_images * (realEpochs === 0 ? trainingPlan.recommended_epochs : realEpochs) * 2) / 60))} min on CPU</>
                 )}
@@ -488,6 +488,13 @@ export default function ModelDeploy() {
                             {m.trained_on && ` · Trained on ${m.trained_on === "server" ? "server" : m.trained_on === "cuda" ? "GPU" : "CPU"}`}
                             {` · ${new Date(m.created_at).toLocaleString()} · ${m.status}`}
                           </div>
+                          {(m.annotation_summary?.reduced > 0 || m.annotation_summary?.skipped > 0) && (
+                            <div className="text-[11px] text-muted-foreground" data-testid={`annotation-summary-${m.id}`}>
+                              {m.annotation_summary.reduced > 0 && `${m.annotation_summary.reduced} polygon/ellipse shapes reduced to boxes`}
+                              {m.annotation_summary.reduced > 0 && m.annotation_summary.skipped > 0 && " · "}
+                              {m.annotation_summary.skipped > 0 && `${m.annotation_summary.skipped} annotations not used`}
+                            </div>
+                          )}
                         </div>
                       </div>
                       <div className="flex items-center gap-6 text-xs">

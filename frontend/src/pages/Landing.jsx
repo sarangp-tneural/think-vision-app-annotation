@@ -88,7 +88,7 @@ export default function Landing() {
 
             <div className="mt-16 flex flex-wrap items-center gap-8 text-[10px] uppercase tracking-[0.2em] text-muted-foreground">
               <span>·  Object Detection</span>
-              <span>·  Instance Segmentation</span>
+              <span>·  Segmentation Labeling</span>
               <span>·  Classification</span>
               <span>·  Auto-Labeling</span>
             </div>

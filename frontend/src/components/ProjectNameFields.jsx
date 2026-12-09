@@ -27,9 +27,14 @@ export default function ProjectNameFields({ name, onName, taskType, onTaskType, 
           <SelectContent className="bg-[#121212] border-[#27272A] rounded-sm">
             <SelectItem value="object_detection">Object Detection</SelectItem>
             <SelectItem value="classification">Classification</SelectItem>
-            <SelectItem value="segmentation">Instance Segmentation</SelectItem>
+            <SelectItem value="segmentation">Segmentation (labels only)</SelectItem>
           </SelectContent>
         </Select>
+        {taskType !== "object_detection" && (
+          <p className="text-[11px] text-muted-foreground mt-2" data-testid={`${testIdPrefix}-project-tasktype-hint`}>
+            Training is object detection only. This type only labels the project.
+          </p>
+        )}
       </div>
     </div>
   );
