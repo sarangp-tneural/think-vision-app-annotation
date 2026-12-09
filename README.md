@@ -159,6 +159,8 @@ An image counts as **annotated** only once it is **approved**. Project counts, d
 
 Annotators train an *assist* model that only drives auto-label. Production deploys go through the Deploy Pipeline, which only owners and admins can run.
 
+**Four-eyes approval:** a pipeline run must be approved by an owner or admin who did not work on it (did not create it or start any of its stages). If nobody else can approve (a team with a single owner/admin), the team owner can approve with a written reason, which is recorded as an override in the activity log. Rollback is not gated. Runs created before this rule recorded nobody, so they are approved as "unverified".
+
 To see how many existing images stop counting until reviewed: `python scripts/backfill_review_status.py` (dry run).
 
 ## Frontend setup

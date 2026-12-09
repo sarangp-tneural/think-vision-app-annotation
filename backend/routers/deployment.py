@@ -244,6 +244,30 @@ def register(s):
         await db.deployment_pipelines.insert_one(pipeline)
         return pipeline
 
+    # Four-eyes rule: whoever worked on a run (created it or started one of its stages, other than the final deploy)
+    # cannot approve it. Runs from before this rule recorded nobody, so they cannot be checked.
+    def _run_contributors(run: dict) -> set:
+        ids = {run.get("created_by")} | {e.get("started_by") for e in run.get("stage_history", []) if e.get("stage") != "deploying"}
+        return {i for i in ids if i}
+
+    async def _has_other_approver(project: dict, exclude: set) -> bool:
+        tid = project.get("team_id")
+        if not tid:
+            return False  # legacy single-owner project
+        return await db.team_members.count_documents({
+            "team_id": tid, "status": "active", "role": {"$in": ["owner", "admin"]}, "user_id": {"$nin": list(exclude)},
+        }) > 0
+
+    async def _approval_gate(run: dict, project: dict, user_id: str, role: str) -> dict:
+        contributors = _run_contributors(run)
+        if run.get("status") != "awaiting_approval" or user_id not in contributors:
+            return {"blocked": False, "reason": None, "can_override": False}
+        can_override = role == "owner" and not await _has_other_approver(project, contributors)
+        reason = "You worked on this run, so another owner or admin must approve it."
+        if can_override:
+            reason = "You worked on this run and no other owner or admin can approve it. As the team owner you can approve with a written reason."
+        return {"blocked": True, "reason": reason, "can_override": can_override}
+
     @router.post("/projects/{pid}/pipeline/runs")
     async def create_pipeline_run(pid: str, current=Depends(get_current_user)):
         await s._project_access_check(pid, current["id"], roles=["owner", "admin"])
@@ -265,6 +289,7 @@ def register(s):
             "run_type": run_type,
             "status": "draft",
             "busy": False,
+            "created_by": current["id"],
             "stage_history": [],
             # Pre-filled from the previous run's (non-secret) form values.
             "form": dict(pipeline.get("last_form") or {}),
@@ -286,7 +311,8 @@ def register(s):
         run = await db.pipeline_runs.find_one({"id": rid}, {"_id": 0})
         if not run:
             raise HTTPException(status_code=404, detail="Not found")
-        await s._project_access_check(run["project_id"], current["id"])
+        project, role = await s._project_access(run["project_id"], current["id"])
+        run["approval_gate"] = await _approval_gate(run, project, current["id"], role)
         return run
 
     @router.delete("/pipeline/runs/{rid}")
@@ -321,8 +347,11 @@ def register(s):
         last_deployed_run_id (off deployment_pipelines) into the same
         response rather than adding a second new endpoint just to gate the
         frontend's Rollback button, since §4 doesn't list one either."""
-        await s._project_access_check(pid, current["id"])
+        project, role = await s._project_access(pid, current["id"])
         runs = await db.pipeline_runs.find({"project_id": pid}, {"_id": 0}).sort("created_at", -1).to_list(200)
+        for r in runs:
+            if r.get("status") == "awaiting_approval":  # the UI uses this to disable Approve (see the four-eyes rule)
+                r["approval_gate"] = await _approval_gate(r, project, current["id"], role)
         pipeline = await db.deployment_pipelines.find_one({"project_id": pid}, {"_id": 0})
         return {
             "runs": runs,
@@ -466,6 +495,10 @@ def register(s):
 
         if stage == "deploying" and run.get("approval", {}).get("decision") != "approved":
             raise HTTPException(status_code=400, detail="Run must be approved before deploying")
+        if stage == "deploying":
+            ap = run.get("approval") or {}
+            if ap.get("decided_by") in _run_contributors(run) and ap.get("four_eyes") not in ("override", "unverified_legacy"):
+                raise HTTPException(status_code=403, detail="This run was approved by someone who worked on it. A different owner or admin must approve it.")
 
         if stage == "deploying":
             # Which model to upload: any server-trained model of this project
@@ -503,7 +536,7 @@ def register(s):
 
         now = datetime.now(timezone.utc).isoformat()
         history_index = len(run.get("stage_history", []))
-        entry = {"stage": stage, "status": "running", "started_at": now}
+        entry = {"stage": stage, "status": "running", "started_at": now, "started_by": current["id"]}
         try:
             await db.pipeline_runs.update_one(
                 {"id": rid},
@@ -737,19 +770,41 @@ def register(s):
         run = await db.pipeline_runs.find_one({"id": rid})
         if not run:
             raise HTTPException(status_code=404, detail="Not found")
-        await s._project_access_check(run["project_id"], current["id"], roles=["owner", "admin"])
+        project, role = await s._project_access(run["project_id"], current["id"], roles=["owner", "admin"])
         if run.get("status") != "awaiting_approval":
             raise HTTPException(status_code=409, detail=f"Run is not awaiting approval (status: {run.get('status')})")
+
+        contributors = _run_contributors(run)
+        override_reason = (body.get("reason") or "").strip()
+        if not contributors:
+            four_eyes = "unverified_legacy"  # run predates who-did-what tracking
+        elif current["id"] not in contributors:
+            four_eyes = "independent"
+        else:
+            gate = await _approval_gate(run, project, current["id"], role)
+            if not body.get("override"):
+                raise HTTPException(status_code=403, detail=gate["reason"])
+            if not gate["can_override"]:
+                raise HTTPException(status_code=403, detail="Override is only for a team owner when no other owner or admin can approve. Ask another owner or admin to approve.")
+            if not override_reason:
+                raise HTTPException(status_code=400, detail="A reason is required to approve your own run")
+            four_eyes = "override"
 
         now = datetime.now(timezone.utc).isoformat()
         approval = {
             "decision": "approved", "decided_by": current["id"],
-            "decided_at": now, "note": body.get("note"),
+            "decided_at": now, "note": body.get("note"), "four_eyes": four_eyes,
         }
+        if four_eyes == "override":
+            approval["override_reason"] = override_reason
         update = {"approval": approval, "updated_at": now}
 
         await db.pipeline_runs.update_one({"id": rid}, {"$set": update})
-        await s._log_activity(run["project_id"], current["id"], "pipeline_run_approved", {"run_id": rid})
+        await s._log_activity(
+            run["project_id"], current["id"],
+            "pipeline_run_approved_override" if four_eyes == "override" else "pipeline_run_approved",
+            {"run_id": rid, "four_eyes": four_eyes, **({"reason": override_reason} if four_eyes == "override" else {})},
+        )
         return await db.pipeline_runs.find_one({"id": rid}, {"_id": 0})
 
     @router.post("/pipeline/runs/{rid}/reject")
@@ -814,7 +869,8 @@ def register(s):
             "run_type": "rollback",
             "status": "deploying",
             "busy": True,
-            "stage_history": [{"stage": "deploying", "status": "running", "started_at": now}],
+            "stage_history": [{"stage": "deploying", "status": "running", "started_at": now, "started_by": current["id"]}],
+            "created_by": current["id"],
             "created_at": now,
             "updated_at": now,
         }

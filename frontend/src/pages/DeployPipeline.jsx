@@ -451,10 +451,17 @@ export default function DeployPipeline({ pid, project }) {
     }
   };
 
-  const approve = async (rid) => {
+  // override: a sole team owner approving a run they worked on (needs a written reason; the server logs it).
+  const approve = async (rid, override = false) => {
+    let body = {};
+    if (override) {
+      const reason = (window.prompt("You worked on this run and no one else can approve it. Reason for approving it yourself?") || "").trim();
+      if (!reason) return;
+      body = { override: true, reason };
+    }
     setSubmitting(true);
     try {
-      const { data } = await api.post(`/pipeline/runs/${rid}/approve`);
+      const { data } = await api.post(`/pipeline/runs/${rid}/approve`, body);
       toast.success(data.status === "completed" ? "Approved" : "Approved — ready to deploy");
       await loadPipeline();
     } catch (e) {
@@ -1108,7 +1115,12 @@ export default function DeployPipeline({ pid, project }) {
         if (run.approval?.decision === "approved") {
           return (
             <div className="space-y-4">
-              <div className="text-xs p-3 border border-[#22C55E] text-[#22C55E]">Approved — ready to deploy.</div>
+              <div className="text-xs p-3 border border-[#22C55E] text-[#22C55E]">
+                Approved — ready to deploy.
+                {run.approval?.four_eyes === "independent" && " Independent approval."}
+                {run.approval?.four_eyes === "override" && ` Owner override: ${run.approval.override_reason}`}
+                {run.approval?.four_eyes === "unverified_legacy" && " Not verified (run started before the four-eyes rule)."}
+              </div>
               {renderStageForm("deploying", run)}
             </div>
           );
@@ -1119,7 +1131,7 @@ export default function DeployPipeline({ pid, project }) {
             <div className="grid grid-cols-2 gap-2 max-w-md">
               <Button
                 size="sm"
-                disabled={submitting}
+                disabled={submitting || !!run.approval_gate?.blocked}
                 onClick={() => approve(run.id)}
                 className="rounded-sm bg-[#22C55E] text-black hover:bg-[#22C55E]/90 h-8 text-xs uppercase tracking-[0.2em] font-bold"
                 data-testid={T.approveButton}
@@ -1137,6 +1149,23 @@ export default function DeployPipeline({ pid, project }) {
                 <XCircle className="w-3 h-3 mr-1" /> Reject
               </Button>
             </div>
+            {run.approval_gate?.blocked && (
+              <div className="text-xs p-3 border border-[#F59E0B] text-[#F59E0B] max-w-md" data-testid="approval-gate-message">
+                {run.approval_gate.reason}
+                {run.approval_gate.can_override && (
+                  <div className="mt-2">
+                    <Button
+                      size="sm" variant="outline" disabled={submitting}
+                      onClick={() => approve(run.id, true)}
+                      className="rounded-sm h-8 text-xs uppercase tracking-[0.2em]"
+                      data-testid="approve-override-button"
+                    >
+                      Approve as sole owner
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         );
       }
