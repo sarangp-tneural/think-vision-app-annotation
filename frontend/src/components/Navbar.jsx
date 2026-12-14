@@ -1,6 +1,6 @@
 import { Link, useNavigate } from "react-router-dom";
 import { Button } from "@/components/ui/button";
-import { LogOut, LayoutGrid, Users, ClipboardList } from "lucide-react";
+import { LogOut, LayoutGrid, Users, ClipboardList, ShieldCheck } from "lucide-react";
 import { clearAuth } from "@/lib/api";
 import NotificationsBell from "@/components/NotificationsBell";
 import UserAvatar from "@/components/UserAvatar";
@@ -51,6 +51,9 @@ export default function Navbar({ crumbs }) {
           </Link>
           <Link to="/work-log" className="text-xs uppercase tracking-[0.2em] text-muted-foreground hover:text-primary transition-colors flex items-center gap-2" data-testid="navbar-worklog-link">
             <ClipboardList className="w-4 h-4" /> Work log
+          </Link>
+          <Link to="/verify" className="text-xs uppercase tracking-[0.2em] text-muted-foreground hover:text-primary transition-colors flex items-center gap-2" data-testid="navbar-verify-link">
+            <ShieldCheck className="w-4 h-4" /> Verify
           </Link>
           <NotificationsBell />
           {user && (

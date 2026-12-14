@@ -1,0 +1,41 @@
+/* Design tokens for Sakshi Verify, in the ThinkVision look (design_guidelines.json): near-black surfaces, 1px borders,
+   cyan primary, sharp corners, no shadows, JetBrains Mono for text and Outfit for headings.
+   One dark theme only. Everything is scoped to .sv-root (see VerifyApp.tsx) so nothing here reaches other ThinkVision pages,
+   and so ThinkVision's own --primary/--border/--muted (HSL triplets for Tailwind) are left alone outside this subtree. */
+.sv-root {
+  color-scheme: dark;
+  --bg: #050505;
+  --surface: #121212;
+  --surface-2: #1c1c1c;
+  --text: #fafafa;
+  --muted: #a1a1aa;
+  --border: #27272a;
+  --primary: #06b6d4;
+  --primary-hover: #22d3ee;
+  --primary-text: #000000;
+  --danger: #f87171;
+  --focus: #06b6d4;
+  --flash: #3d3208;
+  --stage: #050505;
+  --topbar-h: 65px; /* ThinkVision's top bar; the counting screen sizes itself below it */
+
+  /* meaning colors (text/icons on --surface); all keep 4.5:1 on --bg, --surface and --surface-2 (ui.test.ts checks it) */
+  --in: #38bdf8;
+  --out: #fb923c;
+  --male: #a78bfa;
+  --female: #34d399;
+  --unknown: #a1a1aa;
+  --good: #4ade80;
+  --warn: #fbbf24;
+  --bad: #f87171;
+
+  /* spacing, type, shape */
+  --s-1: 4px; --s-2: 8px; --s-3: 12px; --s-4: 16px; --s-5: 24px; --s-6: 32px;
+  --fs-xs: 12px; --fs-sm: 13px; --fs-md: 14px; --fs-lg: 16px; --fs-xl: 22px; --fs-num: 30px;
+  --r-sm: 2px; --r-md: 4px; --r-lg: 4px;
+  --shadow-1: none;
+  --shadow-2: 0 0 0 1px #27272a;
+  --font: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --font-heading: "Outfit", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}

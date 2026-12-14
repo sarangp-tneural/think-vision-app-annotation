@@ -1,0 +1,58 @@
+{
+  "actions": [
+    {
+      "name": "play_pause",
+      "label": "Play / pause",
+      "group": "player",
+      "default": "Space"
+    },
+    {
+      "name": "undo",
+      "label": "Undo last mark",
+      "group": "player",
+      "default": "KeyZ"
+    },
+    {
+      "name": "jump_back",
+      "label": "Jump back 3 s",
+      "group": "player",
+      "default": "KeyX"
+    },
+    {
+      "name": "speed_1",
+      "label": "Speed 1x",
+      "group": "player",
+      "default": "Digit1"
+    },
+    {
+      "name": "speed_2",
+      "label": "Speed 2x",
+      "group": "player",
+      "default": "Digit2"
+    },
+    {
+      "name": "speed_3",
+      "label": "Speed 3x",
+      "group": "player",
+      "default": "Digit3"
+    },
+    {
+      "name": "speed_4",
+      "label": "Speed 4x",
+      "group": "player",
+      "default": "Digit4"
+    },
+    {
+      "name": "step_back",
+      "label": "Step frames back (1 per speed)",
+      "group": "player",
+      "default": "ArrowLeft"
+    },
+    {
+      "name": "step_forward",
+      "label": "Step frames forward (1 per speed)",
+      "group": "player",
+      "default": "ArrowRight"
+    }
+  ]
+}

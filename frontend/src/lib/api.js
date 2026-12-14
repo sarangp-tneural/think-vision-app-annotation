@@ -70,6 +70,9 @@ export const ensureMediaToken = () => (mediaToken ? Promise.resolve(mediaToken) 
 // Build authenticated file URL (uses the media token in ?mt= because <img> can't send headers)
 export const fileUrl = (storagePath) => `${API}/files/${storagePath}?mt=${encodeURIComponent(mediaToken || "")}`;
 
+// Add the media token (?mt=) to any file URL that an <img>, <video> or download link will open (other modules, e.g. Verify).
+export const mediaUrl = (url) => `${url}${url.includes("?") ? "&" : "?"}mt=${encodeURIComponent(mediaToken || "")}`;
+
 // Test-video URL for a pipeline run (same media-token scheme).
 export const testVideoUrl = (rid, testId) => `${API}/pipeline/runs/${rid}/test-video/${testId}?mt=${encodeURIComponent(mediaToken || "")}`;
 

@@ -22,8 +22,11 @@ import ManagerPersonDetail from "@/pages/manager/PersonDetail";
 import ManagerProjects from "@/pages/manager/Projects";
 import ManagerProjectDetail from "@/pages/manager/ProjectDetail";
 import ManagerWorkLog from "@/pages/manager/WorkLog";
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { getToken, getUser, ensureMediaToken } from "@/lib/api";
+
+// Sakshi Verify (TypeScript, its own styles): loaded only when someone opens /verify.
+const VerifyApp = lazy(() => import("@/modules/verify/VerifyApp"));
 
 // Pages show images through ?mt= URLs, so wait for the media token before rendering them.
 const useMediaReady = () => {
@@ -70,6 +73,7 @@ function App() {
             <Route path="projects/:pid" element={<ManagerProjectDetail />} />
             <Route path="work-log" element={<ManagerWorkLog />} />
           </Route>
+          <Route path="/verify/*" element={<Protected><Suspense fallback={null}><VerifyApp /></Suspense></Protected>} />
           <Route path="/teams" element={<Protected><Teams /></Protected>} />
           <Route path="/teams/:tid" element={<Protected><TeamDetail /></Protected>} />
           <Route path="/teams/:tid/dashboard" element={<Protected><TeamDashboard /></Protected>} />

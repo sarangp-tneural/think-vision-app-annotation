@@ -10,6 +10,7 @@ A Roboflow-style computer vision platform: upload images and video, annotate dat
 - **Video**: upload a video and extract frames by frame count or by seconds
 - **Teams**: roles (owner, admin, member, reviewer, annotator), assignments, a review workflow, threaded comments, an activity log and notifications
 - **Export**: YOLO, YOLO OBB, YOLO-seg, COCO and Pascal VOC as zip files
+- **Verify** (Sakshi Verify): count footfall in videos by hand and compare with Sakshi's numbers; see [Verify module](#verify-module)
 
 ## Tech stack
 
@@ -27,7 +28,8 @@ backend/
   server.py          FastAPI app, shared helpers and models
   routers/           auth, teams, projects, images, collaboration, training, active_learning
   tests/             pytest suites
-frontend/            React app
+frontend/            React app (the Verify screens are in src/modules/verify, TypeScript)
+verify/              Sakshi Verify backend: its own FastAPI + Postgres service, served under /api/verify (see "Verify module")
 tests/               end-to-end smoke scripts
 ```
 
@@ -118,6 +120,22 @@ cd backend && scripts/run_worker.sh        # both workers; or: scripts/run_worke
 - If Redis is down when you start a job, the API returns 503 and the job is marked `failed`.
 - For production, run each worker as its own systemd unit next to `thinkvision.service`, with `ExecStart=/path/to/backend/scripts/run_worker.sh gpu` (and `media`), the same `WorkingDirectory` and `EnvironmentFile` as the API, and `Restart=always`.
 - Each worker process keeps its own loaded-model cache. Deleting a model in the API frees nothing in a running worker until it restarts. Harmless, but it holds some memory.
+
+## Verify module
+
+Sakshi Verify (manual footfall counting vs Sakshi, with RTSP recording) lives in `verify/` and `frontend/src/modules/verify/`. Open it from **Verify** in the top bar: people are signed in as their ThinkVision account and their Verify projects are private to them. Its backend is a separate service (FastAPI + Postgres + Celery + ffmpeg) because it has its own database; everything about it is in [verify/README.md](verify/README.md), and the server setup is in [verify/docs/DEPLOY.md](verify/docs/DEPLOY.md).
+
+- **How sign-in works:** the Verify API accepts ThinkVision's login token (it needs ThinkVision's `JWT_SECRET` as `THINKVISION_JWT_SECRET` in `verify/.env`) and creates the person's Verify user the first time they open it. Video and picture links use ThinkVision's `?mt=` media token. Changing a ThinkVision password does not sign out a Verify tab until the token expires (7 days).
+- **Frontend:** TypeScript is enabled for `.ts`/`.tsx` files (JavaScript files are unchanged and not type-checked). The Verify code is loaded on demand, so it is not in the main bundle. In development set `REACT_APP_VERIFY_URL=http://localhost:8100` in `frontend/.env`.
+- **Deploy it with ThinkVision** (after the usual `git pull`):
+
+```bash
+cd verify && docker compose up -d --wait               # Postgres, Redis (6390) and the RTSP relay
+cd backend && uv sync && uv run alembic upgrade head
+sudo systemctl restart sakshi-api sakshi-worker sakshi-media sakshi-vision   # units: verify/deploy/*.service
+# nginx: the /api/verify/ block from verify/deploy/nginx-verify.conf must sit above `location /api/`
+```
+  The first time only: install the units, create `verify/.env`, add the nginx block and, if there was an older standalone Verify database, run `verify/scripts/link_thinkvision_users.py`. All of it is in `verify/docs/DEPLOY.md`. The frontend deploy is unchanged: `yarn build` includes Verify.
 
 ## Manager dashboard
 

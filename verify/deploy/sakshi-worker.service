@@ -1,0 +1,16 @@
+# Template: replace __CHECKOUT__ (the ThinkVision checkout, e.g. /home/sarang/think-vision), __USER__ and __UV__ (output of `which uv`),
+# (settings are read from verify/.env by the app itself, so there is no EnvironmentFile here), then copy to /etc/systemd/system/ (see the README section "Verify module"). Do not edit the copy by hand: change this file.
+[Unit]
+Description=Sakshi Verify recorder worker
+After=docker.service network.target
+
+[Service]
+User=__USER__
+WorkingDirectory=__CHECKOUT__/verify/backend
+ExecStart=__UV__ run celery -A app.worker.celery worker -l info -c 4 -Q celery
+Restart=always
+# stopping the unit also stops the ffmpeg children it started
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target

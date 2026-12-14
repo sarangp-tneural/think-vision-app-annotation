@@ -1,0 +1,7 @@
+{
+  "//": "The @/ alias lives here, not in tsconfig.json: Create React App deletes `paths` from tsconfig.json on every start. craco.config.js (webpack) and jest use the same alias.",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": { "@/*": ["src/*"] }
+  }
+}
