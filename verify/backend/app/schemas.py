@@ -39,7 +39,7 @@ class ProjectOut(BaseModel):
     id: int
     name: str
     still_moments: bool = False  # Find / Skip still moments is offered on this project's videos
-    keep_format: bool = True  # videos keep the stream's own format (no conversion)
+    keep_format: bool = False  # videos are converted to H.264 (True: they keep the stream's own format)
     identify_people: bool = False  # each new mark is matched to the person behind it
     person_model: str | None = None  # the detector chosen for this project; None = the server's default
     bounce_s: int = 120  # a matched visit shorter than this many seconds is a bounce

@@ -36,7 +36,7 @@ export default function SettingsPanel({ projectId, onMarkingsChange, onStillMome
       if (!alive) return;
       const p = ps.find((x) => x.id === projectId);
       setStillMoments(p?.still_moments ?? false);
-      setKeepFormat(p?.keep_format ?? true);
+      setKeepFormat(p?.keep_format ?? false);
       setIdentifyPeople(p?.identify_people ?? false);
       setPersonModel(p?.person_model ?? "");
       const b = splitBounce(p?.bounce_s ?? 120);
@@ -119,7 +119,7 @@ export default function SettingsPanel({ projectId, onMarkingsChange, onStillMome
             <label className="switch"><input type="radio" name="keep-format" disabled={keepFormat === null} checked={keepFormat === true} onChange={() => chooseKeepFormat(true)} /> Keep the stream's own format (no conversion)</label>
             <label className="switch"><input type="radio" name="keep-format" disabled={keepFormat === null} checked={keepFormat === false} onChange={() => chooseKeepFormat(false)} /> Convert to H.264 (up to 1280 px wide)</label>
           </div>
-          <span className="hint">Keep: each video is copied exactly as the stream gave it, with no loss of quality, and is ready in seconds. HEVC (H.265) streams play only in some browsers (Safari, and Chrome with hardware decoding). Convert: slower, but plays everywhere. Applies to videos recorded or uploaded from now on.</span>
+          <span className="hint">Convert (the default): slower, but plays in every browser. Keep: each video is copied exactly as the stream gave it, with no loss of quality, and is ready in seconds. HEVC (H.265) streams play only in some browsers (Safari, and Chrome with hardware decoding). Applies to videos recorded or uploaded from now on.</span>
         </section>
       )}
       {projectId !== undefined && (

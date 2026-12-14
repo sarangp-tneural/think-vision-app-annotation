@@ -37,8 +37,9 @@ class Project(Base):
     owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     # "Find / Skip still moments" is offered on this project's videos only when this is on
     still_moments: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
-    # on: the playable copy keeps the stream's own format (copied, never converted); off: converted to H.264, at most 1280 px wide
-    keep_format: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
+    # off (the default): converted to H.264, at most 1280 px wide, so it plays in every browser; on: the playable copy keeps the
+    # stream's own format (copied, never converted)
+    keep_format: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     # on: each new mark is matched to the person behind it in the background (see app/vision); off by default
     identify_people: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     # which detector finds the people (vision/catalog.py CHOICES); null = the server's default (config person_model)

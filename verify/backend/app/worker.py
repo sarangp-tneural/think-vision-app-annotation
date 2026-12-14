@@ -67,7 +67,7 @@ def _finish_media(db, v: Video, src: Path) -> str | None:
     try:
         info = media.probe(src)
         project = db.get(Project, v.project_id)
-        info["keep_format"] = project.keep_format if project else True
+        info["keep_format"] = project.keep_format if project else False
         v.duration_s, v.fps = info["duration_s"], info["fps"]
         v.width, v.height, v.vcodec = info.get("width"), info.get("height"), info.get("vcodec")
         playback = video_dir(v.id) / "playback.mp4"

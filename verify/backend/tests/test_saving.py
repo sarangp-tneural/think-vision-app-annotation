@@ -173,12 +173,12 @@ def test_an_upload_is_timed_and_its_copy_size_stored(client, auth, pid, monkeypa
     assert v.queued_at <= v.converting_at <= v.converted_at
 
 
-def test_keep_format_defaults_on_toggles_and_is_private(client, auth, pid):
-    assert client.get("/api/verify/projects", headers=auth).json()[0]["keep_format"] is True
+def test_keep_format_defaults_off_toggles_and_is_private(client, auth, pid):
+    assert client.get("/api/verify/projects", headers=auth).json()[0]["keep_format"] is False  # new projects convert to H.264
     other = make_user("b@x.com")[1]
     assert client.patch(f"/api/verify/projects/{pid}", json={"keep_format": False}, headers=other).status_code == 404
-    assert client.patch(f"/api/verify/projects/{pid}", json={"keep_format": False}, headers=auth).json()["keep_format"] is False
-    assert client.patch(f"/api/verify/projects/{pid}", json={}, headers=auth).json()["keep_format"] is False  # nothing to change
+    assert client.patch(f"/api/verify/projects/{pid}", json={"keep_format": True}, headers=auth).json()["keep_format"] is True
+    assert client.patch(f"/api/verify/projects/{pid}", json={}, headers=auth).json()["keep_format"] is True  # nothing to change
 
 
 def test_the_conversion_follows_the_projects_keep_format_setting(client, auth, pid, monkeypatch, tmp_path):
