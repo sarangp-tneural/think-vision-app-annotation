@@ -2,6 +2,7 @@ import os
 
 os.environ["DATABASE_URL"] = "postgresql+psycopg://sakshi:sakshi@localhost:5442/sakshi_test"
 os.environ["CELERY_EAGER"] = "true"
+os.environ["VIDEO_ENCODER"] = "cpu"  # the same results on every machine; the GPU tests turn it on with a fake ffmpeg
 os.environ["THINKVISION_JWT_SECRET"] = "test-thinkvision-secret-0123456789abcdef"
 
 import pytest

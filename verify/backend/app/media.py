@@ -1,6 +1,11 @@
 import json
+import logging
 import subprocess
 from pathlib import Path
+
+from .config import settings
+
+log = logging.getLogger(__name__)
 
 
 # Frame-by-frame stepping seeks to arbitrary frames. The browser has to decode from the previous keyframe every time,
@@ -10,6 +15,8 @@ MAX_KEYFRAME_GAP_S = 1.5
 KEYFRAME_SAMPLE_PACKETS = 600
 # The playable copy is at most 1280 px wide (never enlarged; the original keeps its full size). A big saving in conversion time.
 PLAYBACK_SCALE = "scale=w='min(1280,iw)':h=-2"
+# The same limit when the frames stay on an NVIDIA GPU from decoding to encoding (copying them back to scale loses the speed)
+GPU_PLAYBACK_SCALE = "scale_cuda=w='min(1280,iw)':h=-2:format=yuv420p"
 
 
 def max_keyframe_gap(packets: list[tuple[float, bool]]) -> float | None:
@@ -64,8 +71,13 @@ def probe_stream(path: Path) -> dict | None:
     return {"vcodec": v.get("codec_name"), "width": v.get("width"), "height": v.get("height"), "fps": _fps(v)}
 
 
+def _rotation(stream: dict) -> int:
+    """Degrees the player must turn the picture (phones record sideways and only note it in the file). 0 = none."""
+    return next((int(d["rotation"]) % 360 for d in stream.get("side_data_list", []) if "rotation" in d), 0)
+
+
 def probe(path: Path) -> dict:
-    """Return {duration_s, fps, vcodec, width, height, container, max_keyframe_gap_s} via ffprobe."""
+    """Return {duration_s, fps, vcodec, width, height, container, max_keyframe_gap_s, rotation} via ffprobe."""
     out = subprocess.run(
         ["ffprobe", "-v", "error", "-print_format", "json", "-show_format", "-show_streams", str(path)],
         stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60, check=True,
@@ -82,6 +94,7 @@ def probe(path: Path) -> dict:
         "width": v.get("width"),
         "height": v.get("height"),
         "container": data.get("format", {}).get("format_name", ""),
+        "rotation": _rotation(v),
         "acodec": next((st.get("codec_name") for st in data.get("streams", []) if st.get("codec_type") == "audio"), None),
         "max_keyframe_gap_s": probe_keyframe_gap(path),
     }
@@ -98,12 +111,13 @@ def is_small(info: dict) -> bool:
     return bool(w and h and max(w, h) <= 1280 and min(w, h) <= 720)
 
 
-def build_playback_cmd(src: Path, dest: Path, info: dict) -> list[str]:
+def build_playback_cmd(src: Path, dest: Path, info: dict, gpu: bool = False) -> list[str]:
     """ffmpeg command for the browser-playable copy (H.264 + AAC, faststart). The original is never touched.
     With info["keep_format"] set (the project setting) H.264 / HEVC MP4 files are always copied as they are.
     Otherwise a plain remux is used when the source is already H.264 in MP4 *and* either has frequent keyframes or is small
     (at most 1280x720: re-encoding such a video only makes it bigger and slower to make, while stepping through it is
-    cheap to decode anyway). Anything else is re-encoded with a keyframe about every second so frame stepping stays smooth."""
+    cheap to decode anyway). Anything else is re-encoded with a keyframe about every second so frame stepping stays smooth.
+    `gpu` changes only how that re-encode is done (NVIDIA decode, scale and encode); copies are the same either way."""
     if info.get("keep_format") and keeps_format(src, info):
         # the project wants exactly what the stream gave: the video is copied, never re-encoded. HEVC gets the hvc1 tag Safari needs.
         # Only the sound is converted (cheap), because some cameras send sound an MP4 cannot hold as it is.
@@ -116,6 +130,10 @@ def build_playback_cmd(src: Path, dest: Path, info: dict) -> list[str]:
     if remux_ok:
         return ["ffmpeg", "-y", "-nostdin", "-i", str(src), "-c", "copy", "-movflags", "+faststart", str(dest)]
     gop = str(max(1, round(info.get("fps") or 25)))
+    if gpu:
+        return ["ffmpeg", "-y", "-nostdin", "-hwaccel", "cuda", "-hwaccel_output_format", "cuda", "-i", str(src),
+                "-vf", GPU_PLAYBACK_SCALE, "-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "32", "-b:v", "0",
+                "-g", gop, "-no-scenecut", "1", "-forced-idr", "1", "-c:a", "aac", "-movflags", "+faststart", str(dest)]
     return ["ffmpeg", "-y", "-nostdin", "-i", str(src), "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
             "-vf", PLAYBACK_SCALE, "-pix_fmt", "yuv420p", "-g", gop, "-keyint_min", gop, "-sc_threshold", "0",
             "-c:a", "aac", "-movflags", "+faststart", str(dest)]
@@ -173,8 +191,19 @@ def quick_copy_cmd(src: Path, dest: Path) -> list[str]:
 
 def make_playback(src: Path, dest: Path, info: dict, run=subprocess.run) -> str:
     """Create the playable copy. Returns how: "ready" (as planned) or "copied" (the conversion was too slow, so a quick copy
-    was made instead: watchable, but frame stepping may be slower). Never reads the terminal and never hangs."""
+    was made instead: watchable, but frame stepping may be slower). Never reads the terminal and never hangs.
+    A re-encode is tried on the GPU first; any failure there (no GPU, out of GPU memory, a format it cannot decode) falls
+    back to the CPU. Rotated videos always use the CPU: the GPU filters would silently leave them unrotated."""
     cmd = build_playback_cmd(src, dest, info)
+    if settings.video_encoder == "auto" and "libx264" in cmd and not info.get("rotation"):
+        try:
+            r = run(build_playback_cmd(src, dest, info, gpu=True), stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                    timeout=playback_timeout_s(info.get("duration_s")))
+            if r.returncode == 0:
+                return "ready"
+            log.warning("GPU conversion of %s failed, using the CPU: %s", src, (r.stderr or "")[-300:])
+        except subprocess.TimeoutExpired:
+            log.warning("GPU conversion of %s took too long, using the CPU", src)
     try:
         r = run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=playback_timeout_s(info.get("duration_s")))
     except subprocess.TimeoutExpired:

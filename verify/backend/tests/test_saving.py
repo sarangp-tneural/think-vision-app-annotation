@@ -97,6 +97,47 @@ def test_a_failed_conversion_still_raises():
         media.make_playback(SRC, DEST, INFO, run=lambda cmd, **kw: R(1, "boom"))
 
 
+# ---- the GPU is tried first, the CPU is the fallback ----
+@pytest.fixture
+def gpu(monkeypatch):
+    monkeypatch.setattr(media.settings, "video_encoder", "auto")
+
+
+def test_a_reencode_runs_on_the_gpu_when_that_works(gpu):
+    calls = []
+    assert media.make_playback(SRC, DEST, INFO, run=lambda cmd, **kw: calls.append(cmd) or R()) == "ready"
+    assert len(calls) == 1 and "h264_nvenc" in calls[0] and "libx264" not in calls[0]
+
+
+@pytest.mark.parametrize("failure", ["error", "timeout"])
+def test_a_gpu_failure_falls_back_to_the_cpu(gpu, failure):
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(cmd)
+        if "h264_nvenc" not in cmd:
+            return R()
+        if failure == "timeout":
+            raise subprocess.TimeoutExpired(cmd, kw["timeout"])
+        return R(1, "Cannot load libnvidia-encode.so.1")
+
+    assert media.make_playback(SRC, DEST, INFO, run=run) == "ready"
+    assert ["h264_nvenc" in calls[0], "libx264" in calls[1], len(calls)] == [True, True, 2]
+
+
+def test_a_plain_copy_never_involves_the_gpu(gpu):
+    calls = []
+    info = {**INFO, "vcodec": "h264", "container": "mov,mp4", "max_keyframe_gap_s": 1.0}
+    media.make_playback(Path("a.mp4"), DEST, info, run=lambda cmd, **kw: calls.append(cmd) or R())
+    assert len(calls) == 1 and "copy" in calls[0] and "h264_nvenc" not in calls[0]
+
+
+def test_a_rotated_video_is_converted_on_the_cpu(gpu):
+    calls = []
+    media.make_playback(SRC, DEST, {**INFO, "rotation": 90}, run=lambda cmd, **kw: calls.append(cmd) or R())
+    assert len(calls) == 1 and "libx264" in calls[0]
+
+
 # ---- "saving" is its own status ----
 def test_the_row_says_processing_as_soon_as_the_recording_ends(pid, fake, monkeypatch, tmp_path):
     vid = recording(pid, status="connecting", file_bytes=100, tmp=tmp_path)

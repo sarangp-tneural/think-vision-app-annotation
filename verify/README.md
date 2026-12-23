@@ -14,7 +14,7 @@ cp .env.example .env     # set THINKVISION_JWT_SECRET to ThinkVision's JWT_SECRE
 ./run.sh                 # Postgres (5442) + Redis (6390) via Docker Compose, migrations, the API on :8100, the three workers
 ```
 In another terminal, the ThinkVision frontend: put `REACT_APP_VERIFY_URL=http://localhost:8100` in `frontend/.env` and `yarn start`, sign in to ThinkVision at http://localhost:3000 and click **Verify**. Videos are stored in `./data`.
-Config via env vars or `verify/.env` (`THINKVISION_JWT_SECRET`, `THINKVISION_API_URL`, `SECRET_KEY`, `DATABASE_URL`, `REDIS_URL`, `DATA_DIR`, `MAX_UPLOAD_BYTES`). **Set `SECRET_KEY` outside dev** and never change it afterwards: it encrypts saved RTSP links.
+Config via env vars or `verify/.env` (`THINKVISION_JWT_SECRET`, `THINKVISION_API_URL`, `SECRET_KEY`, `DATABASE_URL`, `REDIS_URL`, `DATA_DIR`, `MAX_UPLOAD_BYTES`, `VIDEO_ENCODER`). Videos that need converting are converted on an NVIDIA GPU when one works and on the CPU otherwise (`VIDEO_ENCODER=cpu` never tries the GPU). **Set `SECRET_KEY` outside dev** and never change it afterwards: it encrypts saved RTSP links.
 
 ## Tests
 ```bash

@@ -1,4 +1,5 @@
 from pathlib import Path
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -56,6 +57,8 @@ class Settings(BaseSettings):
     reid_model: str = "osnet_x0_25_msmt17.onnx"
     reid_colour_weight: float = 0.3  # how much clothing colour counts next to the model (0..1)
     reid_threads: int = 1
+    # "auto": convert videos on an NVIDIA GPU when that works, else on the CPU. "cpu": never try the GPU.
+    video_encoder: Literal["auto", "cpu"] = "auto"
     cors_origins: list[str] = ["http://localhost:5173"]
     celery_eager: bool = False  # tests run tasks inline
 
